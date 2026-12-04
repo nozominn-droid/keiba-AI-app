@@ -43,9 +43,35 @@ st.markdown("""
         margin-bottom: 6px;
     }
     .race-pick {
-        font-size: 0.88rem;
+        font-size: 0.84rem;
         color: #111111 !important;
-        line-height: 1.55;
+        line-height: 1.45;
+    }
+    .pick-line {
+        display: flex;
+        align-items: center;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        margin-bottom: 3px;
+    }
+    .pick-line:last-child {
+        margin-bottom: 0;
+    }
+    .pick-label {
+        flex-shrink: 0;
+        margin-right: 4px;
+    }
+    .pick-horse {
+        font-weight: bold;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin-right: 4px;
+    }
+    .pick-pct {
+        flex-shrink: 0;
+        color: #374151 !important;
     }
     .badge-g {
         background-color: #d9534f !important;
@@ -666,8 +692,8 @@ else:
                 </div>
                 <div class="race-sub">{surf}{r0['distance']}m（{len(grp)}頭）</div>
                 <div class="race-pick">
-                    🏆 勝率1位: {w_badge}<b>{top_win['horse_name']}</b> ({top_win['AI勝率']:.1f}%)<br>
-                    🛡️ 複勝軸: {p_badge}<b>{top_plc['horse_name']}</b> ({top_plc['AI複勝率']:.0f}%)
+                    <div class="pick-line"><span class="pick-label">🏆 勝率1位:</span>{w_badge}<span class="pick-horse">{top_win['horse_name']}</span><span class="pick-pct">({top_win['AI勝率']:.1f}%)</span></div>
+                    <div class="pick-line"><span class="pick-label">🛡️ 複勝軸:</span>{p_badge}<span class="pick-horse">{top_plc['horse_name']}</span><span class="pick-pct">({top_plc['AI複勝率']:.0f}%)</span></div>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -693,7 +719,7 @@ else:
                 if len(top2) > 1:
                     h2 = top2.iloc[1]
                     h2_badge = render_waku_badge(h2["bracket_num"], h2["horse_num"], is_pre=is_pre)
-                    h2_str = f"<br>🥈 勝率2位: {h2_badge}<b>{h2['horse_name']}</b> ({h2['AI勝率']:.1f}%)"
+                    h2_str = f'<div class="pick-line"><span class="pick-label">🥈 勝率2位:</span>{h2_badge}<span class="pick-horse">{h2["horse_name"]}</span><span class="pick-pct">({h2["AI勝率"]:.1f}%)</span></div>'
                 else:
                     h2_str = ""
 
@@ -704,7 +730,8 @@ else:
                     </div>
                     <div class="race-sub">{surf}{r0['distance']}m ｜ 馬場:{rev_cond.get(safe_cond_code(r0['ground_cond']), '良')}</div>
                     <div class="race-pick">
-                        🥇 勝率1位: {h1_badge}<b>{h1['horse_name']}</b> ({h1['AI勝率']:.1f}%){h2_str}
+                        <div class="pick-line"><span class="pick-label">🥇 勝率1位:</span>{h1_badge}<span class="pick-horse">{h1['horse_name']}</span><span class="pick-pct">({h1['AI勝率']:.1f}%)</span></div>
+                        {h2_str}
                     </div>
                 </div>
                 """, unsafe_allow_html=True)
