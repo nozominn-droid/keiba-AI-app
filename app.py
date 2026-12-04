@@ -258,16 +258,50 @@ model_place = artifacts["model_place"]
 feature_cols = artifacts["feature_cols"]
 cat_dtypes = artifacts["cat_dtypes"]
 
+# 全端末・全タブ共有＆永続化ストア（@st.cache_resource + JSONファイル保存）
+SHARED_STATE_FILE = "shared_app_state.json"
+
+@st.cache_resource
+def get_shared_store():
+    store = {
+        "odds_dict": {},
+        "place_conds": {},
+        "place_bias": {}
+    }
+    if os.path.exists(SHARED_STATE_FILE):
+        try:
+            with open(SHARED_STATE_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if isinstance(saved, dict):
+                store["odds_dict"].update(saved.get("odds_dict", {}))
+                store["place_bias"].update(saved.get("place_bias", {}))
+                for k, v in saved.get("place_conds", {}).items():
+                    parts = k.split("||", 1)
+                    if len(parts) == 2:
+                        store["place_conds"][(parts[0], parts[1])] = v
+        except Exception:
+            pass
+    return store
+
+def save_shared_store():
+    store = get_shared_store()
+    try:
+        serializable = {
+            "odds_dict": store["odds_dict"],
+            "place_bias": store["place_bias"],
+            "place_conds": {f"{k[0]}||{k[1]}": v for k, v in store["place_conds"].items()}
+        }
+        with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump(serializable, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+shared_store = get_shared_store()
+
 if "page_mode" not in st.session_state:
     st.session_state["page_mode"] = "🏇 週末予想"
 if "selected_race_id" not in st.session_state:
     st.session_state["selected_race_id"] = None
-if "place_conds" not in st.session_state:
-    st.session_state["place_conds"] = {}
-if "place_bias" not in st.session_state:
-    st.session_state["place_bias"] = {}
-if "odds_dict" not in st.session_state:
-    st.session_state["odds_dict"] = {}
 
 def safe_cond_code(val):
     try:
@@ -293,14 +327,12 @@ def apply_track_bias(d):
     waku_ratio = np.where(is_pre == 1, 0.5, horse_num / head_cnt)
 
     for idx, row in enumerate(d.itertuples()):
-        b_mode = st.session_state["place_bias"].get(row.place_name, "フラット（補正なし）")
+        b_mode = shared_store["place_bias"].get(row.place_name, "フラット（補正なし）")
         if b_mode == "⚡ 前・内有利（先行・内枠加点）":
-            # 先行脚質（位置取り比率が小さい）＋内枠ほど加点、後方一気・外枠は割引
             front_score = np.clip((0.50 - pos_ratio[idx]) / 0.35, -0.6, 1.0)
             inner_score = np.clip((0.50 - waku_ratio[idx]) / 0.50, -0.5, 0.6)
             mult[idx] = 1.0 + 0.22 * front_score + 0.12 * inner_score
         elif b_mode == "🌊 外差し有利（末脚・外枠加点）":
-            # 上がり3F上位＋差し・追込脚質＋外枠ほど加点、逃げ先行・内枠は割引
             kire_score = np.clip((6.0 - l3_rank[idx]) / 5.0, -0.5, 1.0)
             closer_score = np.clip((pos_ratio[idx] - 0.35) / 0.45, -0.5, 0.8)
             outer_score = np.clip((waku_ratio[idx] - 0.50) / 0.50, -0.4, 0.5)
@@ -315,8 +347,8 @@ def run_ai_prediction(df):
     d = df.copy()
     def get_cond(row):
         key = (row["place_name"], "turf" if row["is_turf"] == 1 else "dirt")
-        if key in st.session_state["place_conds"]:
-            return safe_cond_code(st.session_state["place_conds"][key])
+        if key in shared_store["place_conds"]:
+            return safe_cond_code(shared_store["place_conds"][key])
         return safe_cond_code(row.get("ground_cond", 1))
 
     d["ground_cond"] = d.apply(get_cond, axis=1)
@@ -343,7 +375,7 @@ def run_ai_prediction(df):
     d["AI勝率"] = d["adj_win"] / d.groupby("race_id")["adj_win"].transform("sum") * 100
     d["AI複勝率"] = d["adj_place"] / d.groupby("race_id")["adj_place"].transform("sum") * 300
     d["オッズ"] = [
-        st.session_state["odds_dict"].get(f"{r['race_id']}_{r['horse_id']}", 10.0)
+        shared_store["odds_dict"].get(f"{r['race_id']}_{r['horse_id']}", 10.0)
         for _, r in d.iterrows()
     ]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
@@ -377,12 +409,14 @@ def parse_odds_from_images(uploaded_files, target_races_df, api_key):
                 try:
                     val = float(v_odds)
                     if val >= 1.0:
-                        st.session_state["odds_dict"][f"{r_horse['race_id']}_{r_horse['horse_id']}"] = val
+                        shared_store["odds_dict"][f"{r_horse['race_id']}_{r_horse['horse_id']}"] = val
                         matched_horses += 1
                         matched_races.add(r_horse["race_id"])
                         break
                 except Exception:
                     pass
+    if matched_horses > 0:
+        save_shared_store()
     return matched_horses, len(matched_races)
 
 def generate_recommended_bets(race_df, min_win_pct, min_ev, is_pre):
@@ -390,7 +424,6 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev, is_pre):
     df_w = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
     df_p = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
 
-    # フィルター通過馬（現実的な勝率ライン＋期待値妙味）
     filtered = race_df[
         (race_df["AI勝率"] >= min_win_pct) & (race_df["期待値"] >= min_ev)
     ].sort_values("期待値", ascending=False)
@@ -412,11 +445,9 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev, is_pre):
     # 2. 馬連・ワイド流し（複勝軸1位 → 勝率上位＆妙味相手 最大3頭）
     axis = df_p.iloc[0]
     opp_candidates = []
-    # まず勝率上位2頭（軸除く）を追加
     for _, r in df_w.head(3).iterrows():
         if r["horse_id"] != axis["horse_id"] and r["horse_id"] not in [x["horse_id"] for x in opp_candidates]:
             opp_candidates.append(r)
-    # 次に期待値フィルター通過馬を追加
     for _, r in filtered.iterrows():
         if r["horse_id"] != axis["horse_id"] and r["horse_id"] not in [x["horse_id"] for x in opp_candidates]:
             opp_candidates.append(r)
@@ -424,7 +455,7 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev, is_pre):
     opp_names = "・".join([fmt_horse(r) for r in opps_umaren])
     umaren_str = f"軸 <b>{fmt_horse(axis)}</b>(複{axis['AI複勝率']:.0f}%) － 相手 <b>{opp_names}</b>（計{len(opps_umaren)}点）"
 
-    # 3. 3連複フォーメーション（1列目:複勝軸1位 / 2列目:勝率・複勝上位2頭 / 3列目:上位＋妙味穴馬 最大4頭）
+    # 3. 3連複フォーメーション
     col1 = [axis]
     col2 = []
     for _, r in pd.concat([df_w.head(3), df_p.head(3)]).drop_duplicates("horse_id").iterrows():
@@ -440,7 +471,6 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev, is_pre):
         if len(col3) >= 4:
             break
 
-    # 実際の3連複組み合わせ点数カウント
     combos = set()
     for c1 in col1:
         for c2 in col2:
@@ -629,9 +659,14 @@ elif st.session_state["selected_race_id"] is not None:
         st.session_state["selected_race_id"] = None
         st.rerun()
 
-    if st.button("← ホーム（レース一覧）へ戻る", use_container_width=True):
-        st.session_state["selected_race_id"] = None
-        st.rerun()
+    nav_d1, nav_d2 = st.columns([2.2, 1.0])
+    with nav_d1:
+        if st.button("← ホーム（レース一覧）へ戻る", use_container_width=True):
+            st.session_state["selected_race_id"] = None
+            st.rerun()
+    with nav_d2:
+        if st.button("🔄 最新同期", use_container_width=True):
+            st.rerun()
 
     r0 = race_df.iloc[0]
     is_pre = int(r0["is_pre_draw"]) == 1
@@ -658,11 +693,11 @@ elif st.session_state["selected_race_id"] is not None:
             label_visibility="collapsed"
         )
         if cond_map[sel_detail_cond] != cur_cond_num:
-            st.session_state["place_conds"][(r0["place_name"], surf_key)] = cond_map[sel_detail_cond]
+            shared_store["place_conds"][(r0["place_name"], surf_key)] = cond_map[sel_detail_cond]
+            save_shared_store()
             st.rerun()
 
-    # 詳細画面からも当日トラックバイアスを即座に切り替え可能
-    cur_bias = st.session_state["place_bias"].get(r0["place_name"], "フラット（補正なし）")
+    cur_bias = shared_store["place_bias"].get(r0["place_name"], "フラット（補正なし）")
     sel_detail_bias = st.selectbox(
         f"{r0['place_name']} トラックバイアス補正",
         BIAS_OPTIONS,
@@ -670,10 +705,10 @@ elif st.session_state["selected_race_id"] is not None:
         key=f"detail_bias_{rid}"
     )
     if sel_detail_bias != cur_bias:
-        st.session_state["place_bias"][r0["place_name"]] = sel_detail_bias
+        shared_store["place_bias"][r0["place_name"]] = sel_detail_bias
+        save_shared_store()
         st.rerun()
 
-    # ① 期待値 × 勝率フィルター設定
     with st.expander("🎯 期待値 × 勝率フィルター設定（大穴の無差別買いを除外）", expanded=False):
         f_c1, f_c2 = st.columns(2)
         with f_c1:
@@ -689,7 +724,6 @@ elif st.session_state["selected_race_id"] is not None:
     if f"f_only_{rid}" not in st.session_state:
         only_filtered = False
 
-    # ② 推奨買い目（単勝・馬連・3連複）自動生成パネル
     win_bet_str, umaren_bet_str, sanren_bet_str, buy_horse_ids = generate_recommended_bets(
         race_df, min_win_pct, min_ev, is_pre
     )
@@ -736,11 +770,10 @@ elif st.session_state["selected_race_id"] is not None:
     if len(race_df) == 0:
         st.info("現在のフィルター条件（勝率・期待値）に一致する馬がいません。上の「期待値 × 勝率フィルター設定」の基準を少し下げてください。")
 
-    # 枠色背景バッジ（1枠:白背景黒字 / 2〜8枠:枠色背景白字）＋ 直接オッズ入力の2カラム構成
     for idx, row in race_df.iterrows():
         h_id = str(row["horse_id"])
         odds_key = f"{rid}_{h_id}"
-        cur_odds = float(st.session_state["odds_dict"].get(odds_key, 10.0))
+        cur_odds = float(shared_store["odds_dict"].get(odds_key, 10.0))
         ev_val = (row["AI勝率"] / 100.0) * cur_odds
         is_buy = h_id in buy_horse_ids
         ev_mark = "🔥" if ev_val >= min_ev else ""
@@ -772,7 +805,8 @@ elif st.session_state["selected_race_id"] is not None:
                 label_visibility="collapsed"
             )
             if abs(new_odds - cur_odds) > 0.01:
-                st.session_state["odds_dict"][odds_key] = float(new_odds)
+                shared_store["odds_dict"][odds_key] = float(new_odds)
+                save_shared_store()
                 st.rerun()
 
     api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
@@ -792,7 +826,7 @@ elif st.session_state["selected_race_id"] is not None:
                     full_race_df = df_pred[df_pred["race_id"] == rid]
                     cnt_h, _ = parse_odds_from_images(uploaded_imgs, full_race_df, api_key)
                     if cnt_h > 0:
-                        st.success(f"{cnt_h}頭分のオッズを自動入力しました！")
+                        st.success(f"{cnt_h}頭分のオッズを全画面に共有反映しました！")
                         st.rerun()
                     else:
                         st.error("画像の読み取りに失敗しました。もう少し拡大したスクショでお試しください。")
@@ -834,20 +868,21 @@ else:
     c1, c2 = st.columns(2)
     cond_map = {"良": 1, "稍": 2, "重": 3, "不": 4}
     with c1:
-        cur_t = safe_cond_code(st.session_state["place_conds"].get((target_cond_place, "turf"), 1))
+        cur_t = safe_cond_code(shared_store["place_conds"].get((target_cond_place, "turf"), 1))
         sel_t = st.selectbox(f"{target_cond_place} 芝馬場", list(cond_map.keys()), index=max(0, min(3, cur_t - 1)), key=f"t_{target_cond_place}")
         if cond_map[sel_t] != cur_t:
-            st.session_state["place_conds"][(target_cond_place, "turf")] = cond_map[sel_t]
+            shared_store["place_conds"][(target_cond_place, "turf")] = cond_map[sel_t]
+            save_shared_store()
             st.rerun()
     with c2:
-        cur_d = safe_cond_code(st.session_state["place_conds"].get((target_cond_place, "dirt"), 1))
+        cur_d = safe_cond_code(shared_store["place_conds"].get((target_cond_place, "dirt"), 1))
         sel_d = st.selectbox(f"{target_cond_place} ダート馬場", list(cond_map.keys()), index=max(0, min(3, cur_d - 1)), key=f"d_{target_cond_place}")
         if cond_map[sel_d] != cur_d:
-            st.session_state["place_conds"][(target_cond_place, "dirt")] = cond_map[sel_d]
+            shared_store["place_conds"][(target_cond_place, "dirt")] = cond_map[sel_d]
+            save_shared_store()
             st.rerun()
 
-    # ★ 新規追加：当日のトラックバイアス補正スイッチ（競馬場ごと）
-    cur_bias_home = st.session_state["place_bias"].get(target_cond_place, "フラット（補正なし）")
+    cur_bias_home = shared_store["place_bias"].get(target_cond_place, "フラット（補正なし）")
     sel_bias_home = st.selectbox(
         f"🧭 {target_cond_place} 当日トラックバイアス補正",
         BIAS_OPTIONS,
@@ -855,8 +890,21 @@ else:
         key=f"bias_{target_cond_place}"
     )
     if sel_bias_home != cur_bias_home:
-        st.session_state["place_bias"][target_cond_place] = sel_bias_home
+        shared_store["place_bias"][target_cond_place] = sel_bias_home
+        save_shared_store()
         st.rerun()
+
+    # 他端末・別タブで入力したオッズやバイアス設定を即時反映する更新ボタン
+    entered_cnt = len(shared_store["odds_dict"])
+    r_c1, r_c2 = st.columns([2.2, 1.0])
+    with r_c1:
+        if st.button(f"🔄 他端末の共有データを最新化（登録済:{entered_cnt}頭）", use_container_width=True):
+            st.rerun()
+    with r_c2:
+        if st.button("🗑️ オッズ消去", use_container_width=True):
+            shared_store["odds_dict"].clear()
+            save_shared_store()
+            st.rerun()
 
     # 重賞・WIN5対象レースのオッズ画像をまとめて一括アップロード＆自動反映
     api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
@@ -885,7 +933,7 @@ else:
                 with st.spinner(f"Geminiが {len(batch_imgs)} 枚の画像から全レースのオッズを一括解析中..."):
                     cnt_h, cnt_r = parse_odds_from_images(batch_imgs, major_target_df, api_key)
                     if cnt_h > 0:
-                        st.success(f"全 {cnt_r} レース・合計 {cnt_h} 頭分のオッズを一括反映しました！")
+                        st.success(f"全 {cnt_r} レース・合計 {cnt_h} 頭分のオッズを一括反映・全端末共有しました！")
                         st.rerun()
                     else:
                         st.error("オッズを読み取れませんでした。馬名と単勝オッズが写っているスクショを選択してください。")
@@ -905,7 +953,7 @@ else:
             st.rerun()
 
         place_races = day_df[day_df["place_name"] == selected_place]
-        active_b = st.session_state["place_bias"].get(selected_place, "フラット（補正なし）")
+        active_b = shared_store["place_bias"].get(selected_place, "フラット（補正なし）")
         bias_tag_card = f' <span class="badge-bias">{active_b.split("（")[0]}</span>' if active_b != "フラット（補正なし）" else ""
 
         for rid, grp in place_races.groupby("race_id", sort=False):
@@ -949,7 +997,7 @@ else:
                 top2 = grp.sort_values("AI勝率", ascending=False).head(2)
                 h1 = top2.iloc[0]
                 pre_badge = '<span class="badge-pre">⏳枠順未定</span> ' if is_pre else ""
-                w5_b = st.session_state["place_bias"].get(r0["place_name"], "フラット（補正なし）")
+                w5_b = shared_store["place_bias"].get(r0["place_name"], "フラット（補正なし）")
                 w5_b_tag = f' <span class="badge-bias">{w5_b.split("（")[0]}</span>' if w5_b != "フラット（補正なし）" else ""
                 h1_badge = render_waku_badge(h1["bracket_num"], h1["horse_num"], is_pre=is_pre)
                 if len(top2) > 1:
