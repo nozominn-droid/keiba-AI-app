@@ -5,7 +5,6 @@ import joblib
 import json
 import os
 import time
-from itertools import combinations
 from PIL import Image
 from google import genai
 
@@ -303,6 +302,8 @@ if "page_mode" not in st.session_state:
     st.session_state["page_mode"] = "🏇 週末予想"
 if "selected_race_id" not in st.session_state:
     st.session_state["selected_race_id"] = None
+if "confirm_clear_odds" not in st.session_state:
+    st.session_state["confirm_clear_odds"] = False
 
 def safe_cond_code(val):
     try:
@@ -391,8 +392,31 @@ def prepare_ocr_image(up_file, max_width=1200):
         img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
     return img
 
+def generate_gemini_with_fallback(client, contents_payload):
+    """最新の gemini-3.5-flash-lite を優先使用し、404/429時も自動フォールバック・リトライ"""
+    candidate_models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
+    last_err = None
+    for m_name in candidate_models:
+        for attempt in range(2):
+            try:
+                return client.models.generate_content(
+                    model=m_name,
+                    contents=contents_payload
+                )
+            except Exception as e:
+                last_err = e
+                err_str = str(e)
+                if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                    time.sleep(6 * (attempt + 1))
+                    continue
+                elif "404" in err_str or "NOT_FOUND" in err_str:
+                    break
+                else:
+                    raise e
+    raise last_err if last_err else RuntimeError("Gemini API応答が得られませんでした。")
+
 def parse_odds_from_images(uploaded_files, target_races_df, api_key):
-    """複数枚の画像を1回のAPIリクエストにまとめて一括解析（レート制限429を完全回避）"""
+    """複数枚の画像を1回のAPIリクエストにまとめて一括解析"""
     client = genai.Client(api_key=api_key)
     prompt_ocr = """
 添付されたすべての競馬出馬表・オッズ（または想定オッズ）スクリーンショット画像から、写っている全頭の「馬名(カタカナ)」と「単勝オッズ(小数)」を読み取り、1つのJSON辞書形式のみで出力してください。
@@ -402,26 +426,7 @@ def parse_odds_from_images(uploaded_files, target_races_df, api_key):
     contents_payload = [prepare_ocr_image(f) for f in uploaded_files]
     contents_payload.append(prompt_ocr)
 
-    res = None
-    last_err = None
-    for attempt in range(3):
-        try:
-            res = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=contents_payload
-            )
-            break
-        except Exception as e:
-            last_err = e
-            err_str = str(e)
-            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
-                time.sleep(8 * (attempt + 1))
-                continue
-            else:
-                raise e
-
-    if res is None:
-        raise last_err if last_err else RuntimeError("API応答が得られませんでした。")
+    res = generate_gemini_with_fallback(client, contents_payload)
 
     txt = res.text.strip().replace("```json", "").replace("```", "").strip()
     start_idx = txt.find("{")
@@ -882,7 +887,7 @@ elif st.session_state["selected_race_id"] is not None:
                         tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_markdown(index=False)
                         status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
                         prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
-                        res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                        res = generate_gemini_with_fallback(client, [prompt])
                         st.markdown(res.text)
                     except Exception as e:
                         st.error(f"AI分析エラー: {e}")
@@ -934,17 +939,30 @@ else:
         save_shared_store()
         st.rerun()
 
-    # 他端末・別タブで入力したオッズやバイアス設定を即時反映する更新ボタン
+    # 他端末・別タブで入力したオッズやバイアス設定を即時反映する更新ボタン（2段階確認付きオッズ消去）
     entered_cnt = len(shared_store["odds_dict"])
     r_c1, r_c2 = st.columns([2.2, 1.0])
     with r_c1:
         if st.button(f"🔄 他端末の共有データを最新化（登録済:{entered_cnt}頭）", use_container_width=True):
             st.rerun()
     with r_c2:
-        if st.button("🗑️ オッズ消去", use_container_width=True):
-            shared_store["odds_dict"].clear()
-            save_shared_store()
+        if st.button("🗑️ オッズ消去", disabled=(entered_cnt == 0), use_container_width=True):
+            st.session_state["confirm_clear_odds"] = True
             st.rerun()
+
+    if st.session_state.get("confirm_clear_odds", False):
+        st.warning(f"⚠️ 現在登録されている全レースのオッズ（合計 {entered_cnt} 頭分・全端末共有）をすべて消去して初期値（10.0倍）に戻しますか？")
+        conf_c1, conf_c2 = st.columns(2)
+        with conf_c1:
+            if st.button("✅ はい、すべて消去する", type="primary", use_container_width=True):
+                shared_store["odds_dict"].clear()
+                save_shared_store()
+                st.session_state["confirm_clear_odds"] = False
+                st.rerun()
+        with conf_c2:
+            if st.button("キャンセル", use_container_width=True):
+                st.session_state["confirm_clear_odds"] = False
+                st.rerun()
 
     # 重賞・WIN5対象レースのオッズ画像をまとめて一括アップロード＆自動反映
     api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
