@@ -231,6 +231,22 @@ st.markdown("""
         color: #111111 !important;
         letter-spacing: 0.02em;
     }
+    .win5-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 4px 2px;
+        border-bottom: 1px dashed #bfdbfe;
+        font-size: 0.88rem;
+    }
+    .win5-row:last-child {
+        border-bottom: none;
+    }
+    .win5-nums {
+        font-weight: bold;
+        font-size: 0.95rem;
+        color: #1e3a8a !important;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -240,9 +256,7 @@ def calc_jra_bracket(horse_num, head_count):
     n = int(head_count)
     if n <= 8:
         return max(1, min(8, h))
-    # 9〜18頭の標準割り当て
-    extra = n - 8  # 2頭枠の数（1〜8枠の後ろから順に2頭枠になる）
-    # 16頭ならextra=8（全枠2頭）、18頭ならextra=10（7枠・8枠が3頭）
+    extra = n - 8
     if n <= 16:
         single_brackets = 8 - extra
         if h <= single_brackets:
@@ -252,7 +266,7 @@ def calc_jra_bracket(horse_num, head_count):
         if h <= 14:
             return (h + 1) // 2
         return 8
-    else:  # 18頭
+    else:
         if h <= 12:
             return (h + 1) // 2
         elif h <= 15:
@@ -307,7 +321,7 @@ SHARED_STATE_FILE = "shared_app_state.json"
 def get_shared_store():
     store = {
         "odds_dict": {},
-        "draw_dict": {},  # "{race_id}_{horse_id}": {"waku": int, "umaban": int}
+        "draw_dict": {},
         "place_conds": {},
         "place_bias": {}
     }
@@ -394,7 +408,6 @@ def run_ai_prediction(df):
     d = df.copy()
     d["is_ocr_draw"] = 0
 
-    # 画像OCRから入力された確定枠順（draw_dict）があれば上書き適用し、is_pre_drawを解除
     if len(shared_store["draw_dict"]) > 0:
         new_brackets = d["bracket_num"].tolist()
         new_hnums = d["horse_num"].tolist()
@@ -410,7 +423,6 @@ def run_ai_prediction(df):
         d["horse_num"] = new_hnums
         d["has_ocr_draw"] = has_ocr_draw
 
-        # レース内の過半数以上の馬番がOCR入力されていれば、そのレースを「枠順確定済み」扱いに切替
         race_ocr_ratio = d.groupby("race_id")["has_ocr_draw"].transform("mean")
         d["is_ocr_draw"] = ((d["is_pre_draw"] == 1) & (race_ocr_ratio >= 0.5)).astype(int)
         d["is_pre_draw"] = np.where(race_ocr_ratio >= 0.5, 0, d["is_pre_draw"])
@@ -519,7 +531,6 @@ def parse_draw_and_odds_from_images(uploaded_files, target_races_df, api_key):
                 continue
 
             key = f"{r_horse['race_id']}_{r_horse['horse_id']}"
-            # 旧形式（数値のみ）と新形式（辞書）の両方に対応
             if isinstance(info, (int, float)):
                 val = float(info)
                 if val >= 1.0:
@@ -1041,7 +1052,6 @@ else:
         save_shared_store()
         st.rerun()
 
-    # 他端末・別タブで入力したオッズや枠順・バイアス設定を即時反映する更新ボタン（2段階確認付き消去）
     entered_odds_cnt = len(shared_store["odds_dict"])
     entered_draw_cnt = len(shared_store["draw_dict"])
     total_entered = entered_odds_cnt + entered_draw_cnt
@@ -1069,7 +1079,6 @@ else:
                 st.session_state["confirm_clear_odds"] = False
                 st.rerun()
 
-    # 重賞・WIN5対象レースの枠順・オッズ画像をまとめて一括アップロード＆自動反映
     api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
     major_target_df = day_df[
         day_df["class_label"].isin(["G1", "G2", "G3", "重賞"]) | (day_df["is_win5"] == 1)
@@ -1157,7 +1166,49 @@ else:
         if len(win5_df) == 0:
             st.info("WIN5対象レースが見つかりません。")
         else:
-            st.caption("※発走時刻順（全5レースの勝率上位候補）")
+            # ★ 新規追加：WIN5 自動フォーメーション生成パネル（バランス強弱 / 超厳選）
+            w5_mode = st.radio(
+                "WIN5点数配分",
+                ["⚖️ バランス強弱 (目安24点)", "🎯 超厳選 (目安12点)"],
+                horizontal=True,
+                label_visibility="collapsed"
+            )
+            alloc_fn = (
+                (lambda p: 1 if p >= 28.0 else (2 if p >= 18.0 else 3))
+                if "バランス" in w5_mode
+                else (lambda p: 1 if p >= 24.0 else (2 if p >= 16.0 else 3))
+            )
+
+            any_w5_pre = (win5_df["is_pre_draw"] == 1).any()
+            total_tickets = 1
+            form_rows_html = []
+            for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
+                r0 = grp.iloc[0]
+                r_pre = int(r0["is_pre_draw"]) == 1
+                sorted_g = grp.sort_values("AI勝率", ascending=False).reset_index(drop=True)
+                top1_p = float(sorted_g.iloc[0]["AI勝率"])
+                pick_n = min(alloc_fn(top1_p), len(sorted_g))
+                total_tickets *= pick_n
+                picks = sorted_g.head(pick_n)
+                if r_pre:
+                    nums_str = " / ".join([str(x["horse_name"]).strip() for _, x in picks.iterrows()])
+                else:
+                    nums_str = " / ".join([f"{int(x['horse_num']):02d}" for _, x in picks.iterrows()])
+                form_rows_html.append(
+                    f'<div class="win5-row"><span><b>#{idx_w} {r0["place_name"]}{r0["race_num"]}R</b> ({pick_n}点)</span><span class="win5-nums">{nums_str}</span></div>'
+                )
+
+            if any_w5_pre:
+                st.info(f"⏳ 枠順未定レースが含まれています（現在の仮配分: 計{total_tickets}点）。全5レースの枠順確定後にWIN5推奨フォーメーションが表示されます。")
+            else:
+                st.markdown(f"""
+                <div class="bet-box">
+                    <div class="bet-box-title">🎯 WIN5 推奨フォーメーション（計 {total_tickets}点 / {total_tickets * 100:,}円）</div>
+                    {''.join(form_rows_html)}
+                </div>
+                """, unsafe_allow_html=True)
+
+            st.caption("※発走時刻順（各レースの勝率上位候補）")
             for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
                 r0 = grp.iloc[0]
                 is_pre = int(r0["is_pre_draw"]) == 1
