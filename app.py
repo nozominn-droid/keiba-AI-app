@@ -4,6 +4,7 @@ import numpy as np
 import joblib
 import json
 import os
+import time
 from itertools import combinations
 from PIL import Image
 from google import genai
@@ -381,23 +382,56 @@ def run_ai_prediction(df):
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
     return d
 
+def prepare_ocr_image(up_file, max_width=1200):
+    """スマホ高解像度スクショをOCRに最適なサイズ・RGB形式へ軽量化"""
+    img = Image.open(up_file).convert("RGB")
+    if img.width > max_width:
+        ratio = max_width / float(img.width)
+        new_h = int(img.height * ratio)
+        img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
+    return img
+
 def parse_odds_from_images(uploaded_files, target_races_df, api_key):
+    """複数枚の画像を1回のAPIリクエストにまとめて一括解析（レート制限429を完全回避）"""
     client = genai.Client(api_key=api_key)
     prompt_ocr = """
-この競馬出馬表・オッズ（または想定オッズ）のスクリーンショット画像から、各馬の「馬名(カタカナ)」と「単勝オッズ(小数)」をすべて読み取り、以下のJSON形式のみで出力してください。余計な説明文やマークダウン記号は不要です。
+添付されたすべての競馬出馬表・オッズ（または想定オッズ）スクリーンショット画像から、写っている全頭の「馬名(カタカナ)」と「単勝オッズ(小数)」を読み取り、1つのJSON辞書形式のみで出力してください。
+余計な説明文やマークダウン記号（```json など）は一切不要です。
 例: {"ソーヴァリアント": 3.4, "エヒト": 12.5}
 """
-    merged_odds = {}
-    for up_file in uploaded_files:
-        img = Image.open(up_file)
-        res = client.models.generate_content(model="gemini-2.5-flash", contents=[img, prompt_ocr])
-        txt = res.text.strip().replace("```json", "").replace("```", "").strip()
+    contents_payload = [prepare_ocr_image(f) for f in uploaded_files]
+    contents_payload.append(prompt_ocr)
+
+    res = None
+    last_err = None
+    for attempt in range(3):
         try:
-            parsed = json.loads(txt)
-            if isinstance(parsed, dict):
-                merged_odds.update(parsed)
-        except Exception:
-            continue
+            res = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=contents_payload
+            )
+            break
+        except Exception as e:
+            last_err = e
+            err_str = str(e)
+            if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                time.sleep(8 * (attempt + 1))
+                continue
+            else:
+                raise e
+
+    if res is None:
+        raise last_err if last_err else RuntimeError("API応答が得られませんでした。")
+
+    txt = res.text.strip().replace("```json", "").replace("```", "").strip()
+    start_idx = txt.find("{")
+    end_idx = txt.rfind("}")
+    if start_idx != -1 and end_idx != -1:
+        txt = txt[start_idx:end_idx + 1]
+
+    merged_odds = json.loads(txt)
+    if not isinstance(merged_odds, dict):
+        return 0, 0
 
     matched_horses = 0
     matched_races = set()
@@ -822,14 +856,17 @@ elif st.session_state["selected_race_id"] is not None:
                 key=f"up_{rid}"
             )
             if uploaded_imgs and st.button("画像を読み取ってオッズ反映", use_container_width=True):
-                with st.spinner("Geminiが画像から馬名・単勝オッズを読み取り中..."):
-                    full_race_df = df_pred[df_pred["race_id"] == rid]
-                    cnt_h, _ = parse_odds_from_images(uploaded_imgs, full_race_df, api_key)
-                    if cnt_h > 0:
-                        st.success(f"{cnt_h}頭分のオッズを全画面に共有反映しました！")
-                        st.rerun()
-                    else:
-                        st.error("画像の読み取りに失敗しました。もう少し拡大したスクショでお試しください。")
+                with st.spinner("Geminiが画像から馬名・単勝オッズを一括読み取り中..."):
+                    try:
+                        full_race_df = df_pred[df_pred["race_id"] == rid]
+                        cnt_h, _ = parse_odds_from_images(uploaded_imgs, full_race_df, api_key)
+                        if cnt_h > 0:
+                            st.success(f"{cnt_h}頭分のオッズを全画面に共有反映しました！")
+                            st.rerun()
+                        else:
+                            st.error("画像の読み取りに失敗しました。もう少し拡大したスクショでお試しください。")
+                    except Exception as e:
+                        st.error(f"API読み取りエラー（少し待ってから再実行してください）: {e}")
 
     with st.expander("🤖 Gemini AI に買い目・展開を質問する", expanded=False):
         if not api_key:
@@ -838,14 +875,17 @@ elif st.session_state["selected_race_id"] is not None:
             q = st.text_input("質問を入力", placeholder="例：3連複の軸1頭と相手4頭を絞って")
             if st.button("AI分析を実行", use_container_width=True) and q:
                 with st.spinner("分析中..."):
-                    client = genai.Client(api_key=api_key)
-                    full_race_df = df_pred[df_pred["race_id"] == rid].copy()
-                    full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
-                    tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_markdown(index=False)
-                    status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
-                    prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
-                    res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
-                    st.markdown(res.text)
+                    try:
+                        client = genai.Client(api_key=api_key)
+                        full_race_df = df_pred[df_pred["race_id"] == rid].copy()
+                        full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
+                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_markdown(index=False)
+                        status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
+                        prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
+                        res = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+                        st.markdown(res.text)
+                    except Exception as e:
+                        st.error(f"AI分析エラー: {e}")
 
     if st.button("← 一覧へ戻る", key="bottom_back", use_container_width=True):
         st.session_state["selected_race_id"] = None
@@ -931,12 +971,15 @@ else:
             )
             if batch_imgs and st.button(f"選択した {len(batch_imgs)} 枚の画像を一括読み取り・反映", use_container_width=True):
                 with st.spinner(f"Geminiが {len(batch_imgs)} 枚の画像から全レースのオッズを一括解析中..."):
-                    cnt_h, cnt_r = parse_odds_from_images(batch_imgs, major_target_df, api_key)
-                    if cnt_h > 0:
-                        st.success(f"全 {cnt_r} レース・合計 {cnt_h} 頭分のオッズを一括反映・全端末共有しました！")
-                        st.rerun()
-                    else:
-                        st.error("オッズを読み取れませんでした。馬名と単勝オッズが写っているスクショを選択してください。")
+                    try:
+                        cnt_h, cnt_r = parse_odds_from_images(batch_imgs, major_target_df, api_key)
+                        if cnt_h > 0:
+                            st.success(f"全 {cnt_r} レース・合計 {cnt_h} 頭分のオッズを一括反映・全端末共有しました！")
+                            st.rerun()
+                        else:
+                            st.error("オッズを読み取れませんでした。馬名と単勝オッズが写っているスクショを選択してください。")
+                    except Exception as e:
+                        st.error(f"一括読み取りエラー（少し待ってから再実行してください）: {e}")
 
     mode_tab1, mode_tab2 = st.tabs(["📋 2勝クラス以上（開催場別）", "🎯 WIN5 対象レース"])
     rev_cond = {1: "良", 2: "稍", 3: "重", 4: "不"}
