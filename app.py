@@ -499,6 +499,16 @@ def run_ai_prediction(df):
     ]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
     return d
+    speed_candidates = ["avg3_speed", "speed_avg3", "avg3_speed_index", "speed_index_3", "prev_avg3_speed"]
+    found_col = next((c for c in speed_candidates if c in d.columns and d[c].notna().any()), None)
+    if found_col:
+        d["disp_speed"] = pd.to_numeric(d[found_col], errors="coerce")
+    else:
+        prev_cols = [c for c in ["prev1_speed", "prev2_speed", "prev3_speed"] if c in d.columns]
+        if prev_cols:
+            d["disp_speed"] = d[prev_cols].apply(pd.to_numeric, errors="coerce").mean(axis=1)
+        else:
+            d["disp_speed"] = np.nan
 
 def prepare_ocr_image(up_file, max_width=1200):
     """スマホ高解像度スクショをOCRに最適なサイズ・RGB形式へ軽量化"""
