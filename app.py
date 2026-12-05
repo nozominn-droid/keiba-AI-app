@@ -1184,7 +1184,7 @@ elif st.session_state["selected_race_id"] is not None:
 # ==============================================================================
 else:
     if len(ymd_list) > 1:
-        sel_ymd_idx = ymd_list.index(st.session_state["active_ymd"]) if st.session_state["active_ymd"] in ymd_list else 0
+        sel_ymd_idx = ymd_list.index(st.session_state["active_ymd"]) if st.session_state["active_ymd"] in ymd_list else len(ymd_list) - 1
         selected_ymd = st.radio("📅 開催日", ymd_list, index=sel_ymd_idx, horizontal=True, label_visibility="collapsed")
         if selected_ymd != st.session_state["active_ymd"]:
             st.session_state["active_ymd"] = selected_ymd
