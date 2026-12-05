@@ -1,11 +1,9 @@
 import os
-import re
 import json
 import time
 import random
 import urllib.request
 import pandas as pd
-import numpy as np
 
 STATE_FILE = "shared_app_state.json"
 FEATURES_FILE = "weekend_features.csv"
@@ -17,50 +15,38 @@ def to_nk_id(jra_rid):
         return s[0:4] + s[8:16]
     return s
 
-def safe_get_html(url, encoding="euc-jp"):
-    time.sleep(random.uniform(2.5, 4.0))
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+def fetch_live_win_odds(nk_id):
+    """netkeiba軽量オッズAPIから単勝オッズ辞書 {馬番(int): オッズ(float)} を取得"""
+    time.sleep(random.uniform(2.0, 3.2))
+    url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=init&output=json"
+    req = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Referer": f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
+    })
     try:
         with urllib.request.urlopen(req, timeout=12) as resp:
             if resp.status != 200:
-                print(f"  ⚠️ HTTP {resp.status}: アクセス制限の可能性があるため中断します。")
+                print(f"  ⚠️ HTTP {resp.status}: 中断します。")
                 return None
-            return resp.read().decode(encoding, errors="ignore")
+            data = json.loads(resp.read().decode("utf-8", errors="ignore"))
     except Exception as e:
-        print(f"  ⚠️ 通信スキップ ({url}): {e}")
-        return None
+        print(f"  ⚠️ 通信エラー ({nk_id}): {e}")
+        return {}
 
-def parse_shutuba(html):
-    """出馬表ページから枠番・馬番・現在単勝オッズを確実に抽出"""
-    # まず id="odds-1_01" 形式のオッズ辞書を抽出
-    span_odds = {}
-    for m in re.finditer(r'id=["\']odds-1_(\d+)["\'][^>]*>\s*([0-9]+\.[0-9]+)', html):
-        span_odds[int(m.group(1))] = float(m.group(2))
+    odds_dict = {}
+    raw_odds = data.get("data", {}).get("odds", {}).get("1", {})
+    if isinstance(raw_odds, dict):
+        for umaban_str, vals in raw_odds.items():
+            if umaban_str.isdigit() and isinstance(vals, list) and len(vals) > 0:
+                try:
+                    val = float(vals[0])
+                    if val > 0:
+                        odds_dict[int(umaban_str)] = val
+                except ValueError:
+                    pass
+    return odds_dict
 
-    rows = []
-    for tr in re.findall(r"<tr[^>]*class=\"HorseList[^\"]*\"[^>]*>(.*?)</tr>", html, flags=re.S):
-        tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)
-        if len(tds) < 8:
-            continue
-        clean = [re.sub(r"<[^>]+>", "", x).strip() for x in tds]
-        waku = int(clean[0]) if clean[0].isdigit() else 0
-        umaban = int(clean[1]) if clean[1].isdigit() else 0
-        if umaban == 0:
-            continue
-
-        odds = span_odds.get(umaban, np.nan)
-        if np.isnan(odds):
-            # フォールバック: 斤量(50.0〜62.0)以外の小数値を探索
-            for c in clean[6:]:
-                if re.match(r"^\d+\.\d+$", c):
-                    val = float(c)
-                    if not (50.0 <= val <= 62.0):
-                        odds = val
-                        break
-        rows.append({"horse_num": umaban, "frame_num": waku, "live_odds": odds})
-    return rows
-
-def update_upcoming_odds_and_draws(target_ymd=None, max_requests=25):
+def update_upcoming_odds(target_ymd=None, max_requests=25):
     if not os.path.exists(FEATURES_FILE):
         print("❌ weekend_features.csv が見つかりません。")
         return
@@ -79,45 +65,27 @@ def update_upcoming_odds_and_draws(target_ymd=None, max_requests=25):
             state = json.load(f)
 
     odds_map = state.get("odds_map", {})
-    draws_map = state.get("manual_draws", {})
-
-    print(f"🌐 対象日 {target_ymd} の全{len(sub_rids)}レースから最新オッズ・枠順を取得中...")
+    print(f"🌐 対象日 {target_ymd} の全{len(sub_rids)}レースから最新単勝オッズを取得中...")
     updated_races = 0
 
     for idx, rid in enumerate(sub_rids, 1):
         nk_id = to_nk_id(rid)
-        url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
-        html = safe_get_html(url)
-        if html is None:
+        res = fetch_live_win_odds(nk_id)
+        if res is None:
             break
-
-        parsed = parse_shutuba(html)
-        if not parsed:
-            print(f"  [{idx}/{len(sub_rids)}] {rid}: スキップ")
-            continue
-
-        r_odds = odds_map.get(rid, {})
-        r_draws = draws_map.get(rid, {})
-        valid_o = 0
-        for item in parsed:
-            h_str = str(item["horse_num"])
-            if not np.isnan(item["live_odds"]) and item["live_odds"] > 0:
-                r_odds[h_str] = item["live_odds"]
-                valid_o += 1
-            if item["frame_num"] > 0:
-                r_draws[h_str] = {"waku": item["frame_num"], "umaban": item["horse_num"]}
-
-        odds_map[rid] = r_odds
-        draws_map[rid] = r_draws
-        updated_races += 1
-        print(f"  ✅ [{idx}/{len(sub_rids)}] {rid}: {len(parsed)}頭取得（有効オッズ: {valid_o}頭）")
+        if res:
+            odds_map[rid] = {str(k): v for k, v in res.items()}
+            updated_races += 1
+            sample = ", ".join([f"{k}番:{v}倍" for k, v in sorted(res.items())[:3]])
+            print(f"  ✅ [{idx}/{len(sub_rids)}] {rid}: {len(res)}頭取得 ({sample}...)")
+        else:
+            print(f"  ⚠️ [{idx}/{len(sub_rids)}] {rid}: オッズ未発売または取得不可")
 
     state["odds_map"] = odds_map
-    state["manual_draws"] = draws_map
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
-    print(f"🎉 完了: {updated_races}レース保存完了")
+    print(f"🎉 完了: {updated_races}レースの最新オッズを '{STATE_FILE}' に保存しました。")
 
 if __name__ == "__main__":
-    update_upcoming_odds_and_draws()
+    update_upcoming_odds()
