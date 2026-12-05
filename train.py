@@ -58,11 +58,13 @@ def build_features(data, ref_stats=None):
         return int(t_str[:-3]) * 60 + int(t_str[-3:]) / 10.0
 
     def parse_td(td):
-        s = str(td).strip()
+        if pd.isna(td):
+            return np.nan
+        s = str(td).strip().replace(".0", "")
         if s in ["", "nan", "None"]:
             return np.nan
         try:
-            return int(s) / 10.0
+            return float(s) / 10.0
         except:
             return np.nan
 
