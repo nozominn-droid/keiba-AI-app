@@ -218,17 +218,55 @@ hist_cols = [
 ]
 if len(confirmed_upcoming) > 0:
     new_hist = confirmed_upcoming[hist_cols].copy()
-    if os.path.exists("prediction_history.csv"):
-        old_hist = pd.read_csv("prediction_history.csv", dtype={"race_id": str, "horse_id": str})
-        old_hist = old_hist[~old_hist["race_id"].isin(set(new_hist["race_id"]))]
-        all_hist = pd.concat([old_hist, new_hist], ignore_index=True)
-    else:
-        all_hist = new_hist
-    all_hist.to_csv("prediction_history.csv", index=False, encoding="utf-8-sig")
+    import urllib.request
+import re
+import time
+
+def to_netkeiba_race_id(jra_rid):
+    s = str(jra_rid).strip()
+    if len(s) == 16:
+        # YYYY(0:4) + MMDD(4:8) + JJ(8:10) + KK(10:12) + NN(12:14) + RR(14:16) -> YYYY + JJ + KK + NN + RR
+        return s[0:4] + s[8:16]
+    return s
+
+def fetch_netkeiba_result(jra_rid):
+    nk_id = to_netkeiba_race_id(jra_rid)
+    url = f"https://race.netkeiba.com/race/result.html?race_id={nk_id}"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            raw = resp.read()
+        html = raw.decode("euc-jp", errors="ignore")
+    except Exception:
+        return []
+
+    rows = []
+    for tr in re.findall(r"<tr[^>]*class=\"HorseList[^\"]*\"[^>]*>(.*?)</tr>", html, flags=re.S):
+        tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)
+        if len(tds) < 11:
+            continue
+        clean = [re.sub(r"<[^>]+>", "", x).strip() for x in tds]
+        rank_s = clean[0]
+        if not rank_s.isdigit():
+            continue
+        rank_i = int(rank_s)
+        umaban_s = clean[2] if clean[2].isdigit() else (clean[1] if clean[1].isdigit() else "")
+        if not umaban_s.isdigit():
+            continue
+        umaban_i = int(umaban_s)
+        odds_f = np.nan
+        for c in clean[6:13]:
+            if re.match(r"^\d+\.\d+$", c):
+                odds_f = float(c)
+                break
+        if np.isnan(odds_f):
+            odds_f = 10.0
+        rows.append({"race_id": jra_rid, "horse_num": umaban_i, "actual_rank": rank_i, "actual_odds": odds_f})
+    return rows
 
 if os.path.exists("prediction_history.csv"):
     all_hist = pd.read_csv("prediction_history.csv", dtype={"race_id": str, "horse_id": str})
-    print("4. 過去の予測履歴と確定レース結果を自動照合中...")
+    print("4. 過去の予測履歴と確定レース結果を自動照合中（DB＋netkeiba補完）...")
     sql_results = """
     SELECT
         kaisai_nen || kaisai_tsukihi || keibajo_code || kaisai_kai || kaisai_nichime || race_bango AS race_id,
@@ -243,6 +281,41 @@ if os.path.exists("prediction_history.csv"):
     with psycopg2.connect(**conn_params) as conn:
         res_df = pd.read_sql(sql_results, conn)
 
-    merged_rev = pd.merge(all_hist, res_df, on=["race_id", "horse_id"], how="inner")
+    merged_db = pd.merge(all_hist, res_df, on=["race_id", "horse_id"], how="inner")
+    db_done_rids = set(merged_db["race_id"].unique())
+
+    # 既存のキャッシュ済みnetkeiba結果があれば再利用
+    nk_cache_file = "netkeiba_results_cache.csv"
+    if os.path.exists(nk_cache_file):
+        nk_cache = pd.read_csv(nk_cache_file, dtype={"race_id": str})
+    else:
+        nk_cache = pd.DataFrame(columns=["race_id", "horse_num", "actual_rank", "actual_odds"])
+
+    missing_rids = [r for r in all_hist["race_id"].unique() if r not in db_done_rids and r not in set(nk_cache["race_id"])]
+    new_nk_rows = []
+    for rid in missing_rids:
+        fetched = fetch_netkeiba_result(rid)
+        if fetched:
+            new_nk_rows.extend(fetched)
+        time.sleep(1.0)
+
+    if new_nk_rows:
+        nk_cache = pd.concat([nk_cache, pd.DataFrame(new_nk_rows)], ignore_index=True).drop_duplicates(["race_id", "horse_num"])
+        nk_cache.to_csv(nk_cache_file, index=False, encoding="utf-8-sig")
+
+    nk_only_cache = nk_cache[~nk_cache["race_id"].isin(db_done_rids)].copy()
+    if len(nk_only_cache) > 0:
+        all_hist["horse_num_int"] = pd.to_numeric(all_hist["horse_num"], errors="coerce").fillna(-1).astype(int)
+        nk_only_cache["horse_num_int"] = pd.to_numeric(nk_only_cache["horse_num"], errors="coerce").fillna(-2).astype(int)
+        merged_nk = pd.merge(
+            all_hist[~all_hist["race_id"].isin(db_done_rids)],
+            nk_only_cache[["race_id", "horse_num_int", "actual_rank", "actual_odds"]],
+            on=["race_id", "horse_num_int"],
+            how="inner"
+        ).drop(columns=["horse_num_int"])
+        merged_rev = pd.concat([merged_db, merged_nk], ignore_index=True)
+    else:
+        merged_rev = merged_db
+
     merged_rev.to_csv("review_results.csv", index=False, encoding="utf-8-sig")
-    print(f"5. 回顧用照合データ 'review_results.csv' を更新完了（確定済: {merged_rev['race_id'].nunique()}レース）")
+    print(f"5. 回顧用照合データ 'review_results.csv' を更新完了（確定済: {merged_rev['race_id'].nunique()}レース / 内netkeiba補完: {merged_rev[~merged_rev['race_id'].isin(db_done_rids)]['race_id'].nunique()}R）")
