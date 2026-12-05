@@ -194,7 +194,7 @@ st.markdown("""
         color: #111111 !important;
     }
     .horse-row-stats {
-        font-size: 0.78rem;
+        font-size: 0.80rem;
         color: #374151 !important;
         margin-top: 2px;
     }
@@ -492,12 +492,6 @@ def run_ai_prediction(df):
         for _, r in d.iterrows()
     ]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
-
-    # 近3走指数の表示用列を作成（avg3_speedがNaNの場合はscore_speedを自動補完）
-    s_avg3 = pd.to_numeric(d.get("avg3_speed", np.nan), errors="coerce")
-    s_score = pd.to_numeric(d.get("score_speed", np.nan), errors="coerce")
-    d["disp_speed"] = s_avg3.fillna(s_score)
-
     return d
 
 def prepare_ocr_image(up_file, max_width=1200):
@@ -929,7 +923,7 @@ elif st.session_state["selected_race_id"] is not None:
         </div>
         """, unsafe_allow_html=True)
 
-    sort_options = ["AI勝率順", "複勝軸順", "期待値順", "近3走指数順"]
+    sort_options = ["AI勝率順", "複勝軸順", "期待値順"]
     sort_mode = st.radio(
         "並び順",
         sort_options,
@@ -941,10 +935,8 @@ elif st.session_state["selected_race_id"] is not None:
         race_df = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
     elif sort_mode == "複勝軸順":
         race_df = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
-    elif sort_mode == "期待値順":
-        race_df = race_df.sort_values("期待値", ascending=False).reset_index(drop=True)
     else:
-        race_df = race_df.sort_values("disp_speed", ascending=False, na_position="last").reset_index(drop=True)
+        race_df = race_df.sort_values("期待値", ascending=False).reset_index(drop=True)
 
     if only_filtered:
         race_df = race_df[race_df["horse_id"].astype(str).isin(buy_horse_ids)].reset_index(drop=True)
@@ -973,7 +965,6 @@ elif st.session_state["selected_race_id"] is not None:
         box_cls = "horse-row-box horse-row-buy" if is_buy else "horse-row-box"
         badge_str = get_badge(row)
         w_badge = render_waku_badge(row["bracket_num"], row["horse_num"], is_pre=is_pre, head_count=race_head_cnt)
-        spd_val = row["disp_speed"] if pd.notna(row["disp_speed"]) else 0.0
 
         col_info, col_odds = st.columns([2.4, 1.0])
         with col_info:
@@ -981,7 +972,7 @@ elif st.session_state["selected_race_id"] is not None:
             <div class="{box_cls}">
                 <div class="horse-row-name">{w_badge} {row['horse_name']} {badge_str}{buy_tag}</div>
                 <div class="horse-row-stats">
-                    勝率 <b>{row['AI勝率']:.1f}%</b> ｜ 複勝 <b>{row['AI複勝率']:.0f}%</b> ｜ 期待値 <b>{ev_val:.2f}{ev_mark}</b> ｜ 指数 {spd_val:.1f}
+                    勝率 <b>{row['AI勝率']:.1f}%</b> ｜ 複勝 <b>{row['AI複勝率']:.0f}%</b> ｜ 期待値 <b>{ev_val:.2f}{ev_mark}</b>
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1038,7 +1029,7 @@ elif st.session_state["selected_race_id"] is not None:
                         client = genai.Client(api_key=api_key)
                         full_race_df = df_pred[df_pred["race_id"] == rid].copy()
                         full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
-                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "disp_speed"]].to_string(index=False)
+                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値"]].to_string(index=False)
                         status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
                         prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
                         res = generate_gemini_with_fallback(client, [prompt])
