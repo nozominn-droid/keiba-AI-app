@@ -396,7 +396,14 @@ cat_dtypes = artifacts["cat_dtypes"]
 SHARED_STATE_FILE = "shared_app_state.json"
 
 @st.cache_resource
+def _get_shared_store_cached(mtime: float):
+    return _build_shared_store()
+
 def get_shared_store():
+    mtime = os.path.getmtime(SHARED_STATE_FILE) if os.path.exists(SHARED_STATE_FILE) else 0.0
+    return _get_shared_store_cached(mtime)
+
+def _build_shared_store():
     store = {
         "odds_dict": {},
         "draw_dict": {},
