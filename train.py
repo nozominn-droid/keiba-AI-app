@@ -102,14 +102,13 @@ def build_features(data, ref_stats=None):
         cond_mean_map = ref_stats["cond_mean_time"]
 
     d["cond_mean"] = d.set_index(["place_effective", "is_turf", "distance"]).index.map(cond_mean_map)
-    # クラス補正を加味した真のスピード指数（上級条件ほど基準タイムが速いためクラス補正を加算）
     raw_spd = (d["cond_mean"] - d["finish_sec"]) * 10 + 50
     d["speed_index"] = raw_spd + (d["class_tier"] - 4.0) * 1.5
 
     c1 = pd.to_numeric(d.get("corner_1", np.nan), errors="coerce")
     c4 = pd.to_numeric(d.get("corner_4", np.nan), errors="coerce")
     d["pos_ratio"] = c4 / d["head_count"].clip(lower=1)
-    d["pos_gain"] = (c1 - c4) / d["head_count"].clip(lower=1)  # 道中の押し上げ度
+    d["pos_gain"] = (c1 - c4) / d["head_count"].clip(lower=1)
 
     f3 = pd.to_numeric(d.get("front_3f", np.nan), errors="coerce")
     l3_race = pd.to_numeric(d.get("race_last_3f", np.nan), errors="coerce")
@@ -181,14 +180,14 @@ def build_features(data, ref_stats=None):
     d["dist_diff"] = d["distance"] - g["distance"].shift(1).fillna(d["distance"])
     d["jockey_change"] = (d["jockey_id"] != g["jockey_id"].shift(1)).astype(int)
 
-    # ★ 新規精査1：クラス壁・昇級判定
+    # クラス壁・昇級判定
     d["prev1_class_tier"] = g["class_tier"].shift(1).fillna(d["class_tier"])
-    d["class_diff"] = d["class_tier"] - d["prev1_class_tier"]  # プラスなら昇級戦、マイナスなら降級・相手弱化
+    d["class_diff"] = d["class_tier"] - d["prev1_class_tier"]
     d["is_class_up"] = (d["class_diff"] >= 0.5).astype(int)
     d["max_past_class"] = g["class_tier"].transform(lambda s: s.shift(1).expanding().max()).fillna(d["class_tier"])
-    d["class_proven_gap"] = d["max_past_class"] - d["class_tier"]  # 過去に現クラス以上を経験済みか
+    d["class_proven_gap"] = d["max_past_class"] - d["class_tier"]
 
-    # ★ 新規精査2：異種馬場（芝⇄ダート替わり）判定
+    # 異種馬場（芝⇄ダート替わり）判定
     d["prev1_is_turf"] = g["is_turf"].shift(1).fillna(d["is_turf"])
     d["surface_change"] = (d["is_turf"] != d["prev1_is_turf"]).astype(int)
 
@@ -215,14 +214,14 @@ def build_features(data, ref_stats=None):
     d["avg3_pace_disadv"] = d[["prev1_pace_disadv", "prev2_pace_disadv", "prev3_pace_disadv"]].mean(axis=1)
     d["avg3_unlucky"] = d[["prev1_unlucky", "prev2_unlucky", "prev3_unlucky"]].mean(axis=1)
 
-    # ★ 新規精査3：近走の安定度・大敗ペナルティ・キャリア勝率/複勝率
+    # 近走の安定度・大敗ペナルティ・キャリア勝率/複勝率
     d["recent3_big_loss_cnt"] = d[["prev1_big_loss", "prev2_big_loss", "prev3_big_loss"]].sum(axis=1)
     d["career_races"] = g.cumcount()
     d["career_win_rate"] = g["is_win"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.08)
     d["career_top3_rate"] = g["is_top3"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.22)
     d["career_board_rate"] = g["is_board"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.35)
 
-    # ★ 新規精査4：同馬場（芝/ダート別）での実績（ダート好走馬が芝で過大評価されるのを防止）
+    # 同馬場（芝/ダート別）での実績
     d["horse_surf_speed"] = d.groupby(["horse_id", "is_turf"])["speed_index"].transform(lambda s: s.shift(1).expanding().mean())
     d["horse_surf_top3"] = d.groupby(["horse_id", "is_turf"])["is_top3"].transform(lambda s: s.shift(1).expanding().mean())
 
@@ -333,7 +332,7 @@ if __name__ == "__main__":
         }
     )
 
-    print("2. Ver.3.0（クラス壁・同馬場適性・近走安定度精査）特徴量を生成中...")
+    print("2. Ver.3.1（クラス壁・同馬場適性・近走安定度精査 ＋ ID過学習抑制）特徴量を生成中...")
     df_feat, ref_stats = build_features(df)
     df_feat = df_feat[df_feat["rank"].notna() & (df_feat["rank"] >= 1)].copy()
 
@@ -382,9 +381,13 @@ if __name__ == "__main__":
         "objective": "binary",
         "metric": "binary_logloss",
         "learning_rate": 0.025,
-        "num_leaves": 31,
-        "min_child_samples": 40,
-        "feature_fraction": 0.75,
+        "num_leaves": 23,
+        "min_child_samples": 60,
+        "cat_smooth": 35.0,
+        "min_data_per_group": 120,
+        "reg_alpha": 1.5,
+        "reg_lambda": 3.0,
+        "feature_fraction": 0.70,
         "bagging_fraction": 0.8,
         "bagging_freq": 1,
         "random_state": 42,

@@ -409,7 +409,7 @@ BIAS_OPTIONS = [
 ]
 
 def apply_track_bias(d):
-    """競馬場ごとの当日トラックバイアス設定に応じて勝率・複勝率の重みを動的補正"""
+    """競馬場ごとの当日トラックバイアス設定に応じて勝率・複勝率の重みを適正範囲で補正"""
     mult = np.ones(len(d), dtype=float)
     pos_ratio = pd.to_numeric(d.get("avg3_pos_ratio", 0.5), errors="coerce").fillna(0.5).values
     l3_rank = pd.to_numeric(d.get("avg3_last3f_rank", 6.0), errors="coerce").fillna(6.0).values
@@ -421,16 +421,16 @@ def apply_track_bias(d):
     for idx, row in enumerate(d.itertuples()):
         b_mode = shared_store["place_bias"].get(row.place_name, "フラット（補正なし）")
         if b_mode == "⚡ 前・内有利（先行・内枠加点）":
-            front_score = np.clip((0.50 - pos_ratio[idx]) / 0.35, -0.6, 1.0)
-            inner_score = np.clip((0.50 - waku_ratio[idx]) / 0.50, -0.5, 0.6)
-            mult[idx] = 1.0 + 0.22 * front_score + 0.12 * inner_score
+            front_score = np.clip((0.50 - pos_ratio[idx]) / 0.35, -0.5, 0.8)
+            inner_score = np.clip((0.50 - waku_ratio[idx]) / 0.50, -0.4, 0.5)
+            mult[idx] = 1.0 + 0.11 * front_score + 0.06 * inner_score
         elif b_mode == "🌊 外差し有利（末脚・外枠加点）":
-            kire_score = np.clip((6.0 - l3_rank[idx]) / 5.0, -0.5, 1.0)
-            closer_score = np.clip((pos_ratio[idx] - 0.35) / 0.45, -0.5, 0.8)
-            outer_score = np.clip((waku_ratio[idx] - 0.50) / 0.50, -0.4, 0.5)
-            mult[idx] = 1.0 + 0.20 * kire_score + 0.14 * closer_score + 0.10 * outer_score
+            kire_score = np.clip((6.0 - l3_rank[idx]) / 5.0, -0.4, 0.8)
+            closer_score = np.clip((pos_ratio[idx] - 0.35) / 0.45, -0.4, 0.6)
+            outer_score = np.clip((waku_ratio[idx] - 0.50) / 0.50, -0.3, 0.4)
+            mult[idx] = 1.0 + 0.10 * kire_score + 0.07 * closer_score + 0.05 * outer_score
 
-    mult = np.clip(mult, 0.65, 1.45)
+    mult = np.clip(mult, 0.85, 1.18)
     d["adj_win"] = d["raw_win"] * mult
     d["adj_place"] = d["raw_place"] * np.sqrt(mult)
     return d
@@ -843,7 +843,6 @@ elif st.session_state["selected_race_id"] is not None:
     r0 = race_df.iloc[0]
     race_ymd = r0["ymd_label"]
 
-    # 当該開催日のWIN5対象レースリスト（発走時刻順）を取得し、現在レースがWIN5対象か判定
     day_sub = df_pred[df_pred["ymd_label"] == race_ymd].copy()
     day_meta = day_sub[["race_id", "place_code", "place_name", "race_num", "post_time", "is_win5"]].drop_duplicates().copy()
     day_meta["post_time_num"] = pd.to_numeric(day_meta["post_time"], errors="coerce").fillna(0)
@@ -871,7 +870,6 @@ elif st.session_state["selected_race_id"] is not None:
         if st.button("🔄 最新同期", use_container_width=True):
             st.rerun()
 
-    # WIN5対象レースの場合は左右移動バーを上部に表示
     if is_in_win5 and len(w5_ids_ordered) > 1:
         w5_nav1, w5_nav2, w5_nav3 = st.columns([1.3, 1.0, 1.3])
         with w5_nav1:
@@ -1096,7 +1094,6 @@ elif st.session_state["selected_race_id"] is not None:
                     except Exception as e:
                         st.error(f"AI分析エラー: {e}")
 
-    # 画面下部にもWIN5左右移動ボタンを配置
     if is_in_win5 and len(w5_ids_ordered) > 1:
         b_nav1, b_nav2 = st.columns(2)
         with b_nav1:
@@ -1222,7 +1219,6 @@ else:
                     except Exception as e:
                         st.error(f"一括読み取りエラー（少し待ってから再実行してください）: {e}")
 
-    # 画面遷移後も直前のタブ状態を維持できる表示切替
     subtab_options = ["📋 2勝クラス以上（開催場別）", "🎯 WIN5 対象レース"]
     cur_subtab_idx = subtab_options.index(st.session_state["home_subtab"]) if st.session_state["home_subtab"] in subtab_options else 0
     selected_subtab = st.radio(
