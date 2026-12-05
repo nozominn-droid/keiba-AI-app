@@ -51,22 +51,40 @@ def update_upcoming_odds(target_ymd=None, max_requests=25):
         print("❌ weekend_features.csv が見つかりません。")
         return
 
-    df = pd.read_csv(FEATURES_FILE, dtype={"race_id": str, "month_day": str})
+    df = pd.read_csv(FEATURES_FILE, dtype={"race_id": str, "horse_id": str, "month_day": str})
     if target_ymd is None:
         target_ymd = str(df["month_day"].max()).zfill(4)
 
-    sub_rids = df[df["month_day"].str.zfill(4) == target_ymd]["race_id"].unique().tolist()
+    sub_df = df[df["month_day"].str.zfill(4) == target_ymd].copy()
+    sub_rids = sub_df["race_id"].unique().tolist()
     if len(sub_rids) > max_requests:
         sub_rids = sub_rids[:max_requests]
 
-    state = {}
+    # (race_id, horse_num) -> horse_id の対応表を作成
+    num_to_hid = {}
+    for r in sub_df.itertuples():
+        try:
+            num_to_hid[(str(r.race_id), int(r.horse_num))] = str(r.horse_id).strip()
+        except Exception:
+            pass
+
+    state = {
+        "odds_dict": {},
+        "draw_dict": {},
+        "place_conds": {},
+        "place_bias": {},
+        "custom_win5": {},
+        "sync_version": 0
+    }
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, "r", encoding="utf-8") as f:
-            state = json.load(f)
+            saved = json.load(f)
+            if isinstance(saved, dict):
+                state.update(saved)
 
-    odds_map = state.get("odds_map", {})
+    odds_dict = state.setdefault("odds_dict", {})
     print(f"🌐 対象日 {target_ymd} の全{len(sub_rids)}レースから最新単勝オッズを取得中...")
-    updated_races = 0
+    updated_horses = 0
 
     for idx, rid in enumerate(sub_rids, 1):
         nk_id = to_nk_id(rid)
@@ -74,18 +92,23 @@ def update_upcoming_odds(target_ymd=None, max_requests=25):
         if res is None:
             break
         if res:
-            odds_map[rid] = {str(k): v for k, v in res.items()}
-            updated_races += 1
+            cnt = 0
+            for umaban, val in res.items():
+                hid = num_to_hid.get((rid, umaban))
+                if hid:
+                    odds_dict[f"{rid}_{hid}"] = float(val)
+                    cnt += 1
+                    updated_horses += 1
             sample = ", ".join([f"{k}番:{v}倍" for k, v in sorted(res.items())[:3]])
-            print(f"  ✅ [{idx}/{len(sub_rids)}] {rid}: {len(res)}頭取得 ({sample}...)")
+            print(f"  ✅ [{idx}/{len(sub_rids)}] {rid}: {cnt}頭同期完了 ({sample}...)")
         else:
-            print(f"  ⚠️ [{idx}/{len(sub_rids)}] {rid}: オッズ未発売または取得不可")
+            print(f"  ⚠️ [{idx}/{len(sub_rids)}] {rid}: オッズ未発売")
 
-    state["odds_map"] = odds_map
+    state["sync_version"] = int(state.get("sync_version", 0)) + 1
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
-    print(f"🎉 完了: {updated_races}レースの最新オッズを '{STATE_FILE}' に保存しました。")
+    print(f"🎉 完了: 計{updated_horses}頭分の最新オッズを '{STATE_FILE}' (odds_dict) に保存しました。")
 
 if __name__ == "__main__":
     update_upcoming_odds()
