@@ -386,8 +386,12 @@ shared_store = get_shared_store()
 
 if "page_mode" not in st.session_state:
     st.session_state["page_mode"] = "🏇 週末予想"
+if "home_subtab" not in st.session_state:
+    st.session_state["home_subtab"] = "📋 2勝クラス以上（開催場別）"
 if "selected_race_id" not in st.session_state:
     st.session_state["selected_race_id"] = None
+if "detail_from_win5" not in st.session_state:
+    st.session_state["detail_from_win5"] = False
 if "confirm_clear_odds" not in st.session_state:
     st.session_state["confirm_clear_odds"] = False
 
@@ -495,6 +499,7 @@ def run_ai_prediction(df):
         for _, r in d.iterrows()
     ]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
+    d["ymd_label"] = d["month_day"].apply(lambda x: f"{str(x).zfill(4)[:2]}/{str(x).zfill(4)[2:]}")
     return d
 
 def prepare_ocr_image(up_file, max_width=1200):
@@ -660,6 +665,10 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev):
 df_pred = run_ai_prediction(df_raw)
 sync_ver = int(shared_store.get("sync_version", 0))
 
+ymd_list = df_pred["ymd_label"].unique().tolist()
+if "active_ymd" not in st.session_state or st.session_state["active_ymd"] not in ymd_list:
+    st.session_state["active_ymd"] = ymd_list[-1] if len(ymd_list) > 0 else ""
+
 # 上部ナビゲーション（Streamlit帯の下に確実に配置）
 if st.session_state["selected_race_id"] is None:
     nav = st.radio(
@@ -821,7 +830,7 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
                     """, unsafe_allow_html=True)
 
 # ==============================================================================
-# 【ページA-2】レース詳細ビュー（枠順＋オッズOCR対応 ＋ 推奨買い目 ＋ 枠色バッジ）
+# 【ページA-2】レース詳細ビュー（WIN5左右移動ボタン対応 ＋ 枠順＋オッズOCR ＋ 推奨買い目）
 # ==============================================================================
 elif st.session_state["selected_race_id"] is not None:
     rid = st.session_state["selected_race_id"]
@@ -831,20 +840,66 @@ elif st.session_state["selected_race_id"] is not None:
         st.session_state["selected_race_id"] = None
         st.rerun()
 
+    r0 = race_df.iloc[0]
+    race_ymd = r0["ymd_label"]
+
+    # 当該開催日のWIN5対象レースリスト（発走時刻順）を取得し、現在レースがWIN5対象か判定
+    day_sub = df_pred[df_pred["ymd_label"] == race_ymd].copy()
+    day_meta = day_sub[["race_id", "place_code", "place_name", "race_num", "post_time", "is_win5"]].drop_duplicates().copy()
+    day_meta["post_time_num"] = pd.to_numeric(day_meta["post_time"], errors="coerce").fillna(0)
+    day_meta = day_meta.sort_values(["post_time_num", "place_code", "race_num"]).reset_index(drop=True)
+
+    custom_w5 = shared_store["custom_win5"].get(race_ymd)
+    if custom_w5 is not None:
+        w5_meta = day_meta[day_meta["race_id"].isin(set(custom_w5))].reset_index(drop=True)
+    else:
+        w5_meta = day_meta[day_meta["is_win5"] == 1].reset_index(drop=True)
+
+    w5_ids_ordered = w5_meta["race_id"].tolist()
+    is_in_win5 = rid in w5_ids_ordered
+    w5_idx = w5_ids_ordered.index(rid) if is_in_win5 else -1
+
     nav_d1, nav_d2 = st.columns([2.2, 1.0])
     with nav_d1:
-        if st.button("← ホーム（レース一覧）へ戻る", use_container_width=True):
+        back_label = "← WIN5一覧へ戻る" if (st.session_state.get("detail_from_win5") or is_in_win5) else "← ホーム（レース一覧）へ戻る"
+        if st.button(back_label, use_container_width=True):
+            if st.session_state.get("detail_from_win5") or is_in_win5:
+                st.session_state["home_subtab"] = "🎯 WIN5 対象レース"
             st.session_state["selected_race_id"] = None
             st.rerun()
     with nav_d2:
         if st.button("🔄 最新同期", use_container_width=True):
             st.rerun()
 
-    r0 = race_df.iloc[0]
+    # WIN5対象レースの場合は左右移動バーを上部に表示
+    if is_in_win5 and len(w5_ids_ordered) > 1:
+        w5_nav1, w5_nav2, w5_nav3 = st.columns([1.3, 1.0, 1.3])
+        with w5_nav1:
+            if w5_idx > 0:
+                prev_r = w5_meta.iloc[w5_idx - 1]
+                if st.button(f"◀ #{w5_idx} {prev_r['place_name']}{prev_r['race_num']}R", key="w5_top_prev", use_container_width=True):
+                    st.session_state["selected_race_id"] = prev_r["race_id"]
+                    st.rerun()
+            else:
+                st.button("◀ 最初のレース", key="w5_top_prev_dis", disabled=True, use_container_width=True)
+        with w5_nav2:
+            st.markdown(
+                f"<div style='text-align:center; font-weight:bold; padding-top:6px; font-size:0.9rem;'>🎯 WIN5 #{w5_idx + 1}/{len(w5_ids_ordered)}</div>",
+                unsafe_allow_html=True
+            )
+        with w5_nav3:
+            if w5_idx < len(w5_ids_ordered) - 1:
+                next_r = w5_meta.iloc[w5_idx + 1]
+                if st.button(f"#{w5_idx + 2} {next_r['place_name']}{next_r['race_num']}R ▶", key="w5_top_next", use_container_width=True):
+                    st.session_state["selected_race_id"] = next_r["race_id"]
+                    st.rerun()
+            else:
+                st.button("最後のレース ▶", key="w5_top_next_dis", disabled=True, use_container_width=True)
+
     race_head_cnt = len(race_df)
     is_pre = int(r0["is_pre_draw"]) == 1
     is_ocr_draw = int(r0.get("is_ocr_draw", 0)) == 1
-    md_str = f"{str(r0['month_day']).zfill(4)[:2]}/{str(r0['month_day']).zfill(4)[2:]}"
+    md_str = race_ymd
     surf_str = "芝" if r0["is_turf"] == 1 else "ダ"
     surf_key = "turf" if r0["is_turf"] == 1 else "dirt"
     cond_names = {1: "良", 2: "稍重", 3: "重", 4: "不良"}
@@ -853,7 +908,8 @@ elif st.session_state["selected_race_id"] is not None:
     cur_cond = cond_names.get(cur_cond_num, "良")
 
     status_tag = " `⏳枠順未定・仮予想`" if is_pre else (" `📸画像枠順反映済`" if is_ocr_draw else "")
-    st.markdown(f"### {r0['place_name']}{r0['race_num']}R {str(r0['race_name']).strip()}{status_tag}")
+    w5_title_prefix = f"🎯WIN5 #{w5_idx + 1}｜" if is_in_win5 else ""
+    st.markdown(f"### {w5_title_prefix}{r0['place_name']}{r0['race_num']}R {str(r0['race_name']).strip()}{status_tag}")
 
     d_c1, d_c2 = st.columns([2, 1])
     with d_c1:
@@ -1040,7 +1096,26 @@ elif st.session_state["selected_race_id"] is not None:
                     except Exception as e:
                         st.error(f"AI分析エラー: {e}")
 
-    if st.button("← 一覧へ戻る", key="bottom_back", use_container_width=True):
+    # 画面下部にもWIN5左右移動ボタンを配置
+    if is_in_win5 and len(w5_ids_ordered) > 1:
+        b_nav1, b_nav2 = st.columns(2)
+        with b_nav1:
+            if w5_idx > 0:
+                prev_r = w5_meta.iloc[w5_idx - 1]
+                if st.button(f"◀ 前のWIN5 (#{w5_idx} {prev_r['place_name']}{prev_r['race_num']}R)", key="w5_btm_prev", use_container_width=True):
+                    st.session_state["selected_race_id"] = prev_r["race_id"]
+                    st.rerun()
+        with b_nav2:
+            if w5_idx < len(w5_ids_ordered) - 1:
+                next_r = w5_meta.iloc[w5_idx + 1]
+                if st.button(f"次のWIN5 (#{w5_idx + 2} {next_r['place_name']}{next_r['race_num']}R) ▶", key="w5_btm_next", use_container_width=True):
+                    st.session_state["selected_race_id"] = next_r["race_id"]
+                    st.rerun()
+
+    bottom_back_label = "← WIN5一覧へ戻る" if (st.session_state.get("detail_from_win5") or is_in_win5) else "← 一覧へ戻る"
+    if st.button(bottom_back_label, key="bottom_back", use_container_width=True):
+        if st.session_state.get("detail_from_win5") or is_in_win5:
+            st.session_state["home_subtab"] = "🎯 WIN5 対象レース"
         st.session_state["selected_race_id"] = None
         st.rerun()
 
@@ -1048,9 +1123,16 @@ elif st.session_state["selected_race_id"] is not None:
 # 【ページA-1】ホーム画面（開催場選択 ＆ 馬場・バイアス設定 ＆ 全レース一括画像入力 ＆ 一覧）
 # ==============================================================================
 else:
-    df_pred["ymd_label"] = df_pred["month_day"].apply(lambda x: f"{str(x).zfill(4)[:2]}/{str(x).zfill(4)[2:]}")
-    ymd_list = df_pred["ymd_label"].unique().tolist()
-    selected_ymd = st.radio("📅 開催日", ymd_list, horizontal=True, label_visibility="collapsed") if len(ymd_list) > 1 else ymd_list[0]
+    if len(ymd_list) > 1:
+        sel_ymd_idx = ymd_list.index(st.session_state["active_ymd"]) if st.session_state["active_ymd"] in ymd_list else 0
+        selected_ymd = st.radio("📅 開催日", ymd_list, index=sel_ymd_idx, horizontal=True, label_visibility="collapsed")
+        if selected_ymd != st.session_state["active_ymd"]:
+            st.session_state["active_ymd"] = selected_ymd
+            st.rerun()
+    else:
+        selected_ymd = ymd_list[0]
+        st.session_state["active_ymd"] = selected_ymd
+
     day_df = df_pred[df_pred["ymd_label"] == selected_ymd].copy()
 
     places = day_df["place_name"].unique().tolist()
@@ -1140,10 +1222,23 @@ else:
                     except Exception as e:
                         st.error(f"一括読み取りエラー（少し待ってから再実行してください）: {e}")
 
-    mode_tab1, mode_tab2 = st.tabs(["📋 2勝クラス以上（開催場別）", "🎯 WIN5 対象レース"])
+    # 画面遷移後も直前のタブ状態を維持できる表示切替
+    subtab_options = ["📋 2勝クラス以上（開催場別）", "🎯 WIN5 対象レース"]
+    cur_subtab_idx = subtab_options.index(st.session_state["home_subtab"]) if st.session_state["home_subtab"] in subtab_options else 0
+    selected_subtab = st.radio(
+        "表示切替",
+        subtab_options,
+        index=cur_subtab_idx,
+        horizontal=True,
+        label_visibility="collapsed"
+    )
+    if selected_subtab != st.session_state["home_subtab"]:
+        st.session_state["home_subtab"] = selected_subtab
+        st.rerun()
+
     rev_cond = {1: "良", 2: "稍", 3: "重", 4: "不"}
 
-    with mode_tab1:
+    if selected_subtab == "📋 2勝クラス以上（開催場別）":
         selected_place = st.radio(
             "🏟️ 競馬場",
             places,
@@ -1187,11 +1282,11 @@ else:
             """, unsafe_allow_html=True)
 
             if st.button(f"👉 {selected_place}{r0['race_num']}R 詳細・買い目/オッズ", key=f"btn_{rid}", use_container_width=True):
+                st.session_state["detail_from_win5"] = False
                 st.session_state["selected_race_id"] = rid
                 st.rerun()
 
-    with mode_tab2:
-        # 手動変更されたWIN5対象リストがあれば優先適用
+    else:
         day_races_meta = day_df[["race_id", "place_code", "place_name", "race_num", "race_name", "class_label", "post_time", "is_win5"]].drop_duplicates().copy()
         day_races_meta["post_time_num"] = pd.to_numeric(day_races_meta["post_time"], errors="coerce").fillna(0)
         day_races_meta = day_races_meta.sort_values(["post_time_num", "place_code", "race_num"])
@@ -1312,5 +1407,6 @@ else:
                 """, unsafe_allow_html=True)
 
                 if st.button(f"👉 WIN5 #{idx_w}（{r0['place_name']}{r0['race_num']}R）詳細", key=f"wbtn_{rid}", use_container_width=True):
+                    st.session_state["detail_from_win5"] = True
                     st.session_state["selected_race_id"] = rid
                     st.rerun()
