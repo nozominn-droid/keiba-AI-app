@@ -4,6 +4,7 @@ import numpy as np
 import joblib
 import json
 import os
+import re
 import time
 from PIL import Image
 from google import genai
@@ -472,6 +473,12 @@ def prepare_ocr_image(up_file, max_width=1200):
         img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
     return img
 
+def norm_horse_name(s):
+    """馬名比較用に空白・記号・数字を除去して正規化"""
+    s = str(s).strip()
+    s = re.sub(r"[\s　・\[\]\(\)（）地外マル父0-9０-９\.\-]", "", s)
+    return s
+
 def generate_gemini_with_fallback(client, contents_payload):
     """最新の gemini-3.5-flash-lite を優先使用し、404/429時も自動フォールバック・リトライ"""
     candidate_models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
@@ -523,11 +530,13 @@ def parse_draw_and_odds_from_images(uploaded_files, target_races_df, api_key):
     matched_races = set()
 
     for _, r_horse in target_races_df.iterrows():
-        h_name = str(r_horse["horse_name"]).strip()
+        h_name = norm_horse_name(r_horse["horse_name"])
         h_cnt = int(r_horse.get("head_count", 16))
         for k_name, info in merged_data.items():
-            kn = str(k_name).strip()
-            if not kn or (kn not in h_name and h_name not in kn):
+            kn = norm_horse_name(k_name)
+            if not kn or not h_name:
+                continue
+            if kn != h_name and kn not in h_name and h_name not in kn:
                 continue
 
             key = f"{r_horse['race_id']}_{r_horse['horse_id']}"
@@ -979,10 +988,10 @@ elif st.session_state["selected_race_id"] is not None:
                         full_race_df = df_pred[df_pred["race_id"] == rid]
                         cnt_d, cnt_o, _ = parse_draw_and_odds_from_images(uploaded_imgs, full_race_df, api_key)
                         if cnt_d > 0 or cnt_o > 0:
-                            st.success(f"枠順 {cnt_d}頭・オッズ {cnt_o}頭分を読み取り、全画面に共有反映しました！")
+                            st.toast(f"枠順 {cnt_d}頭・オッズ {cnt_o}頭分を反映しました！", icon="✅")
                             st.rerun()
                         else:
-                            st.error("枠番・オッズを読み取れませんでした。もう少し拡大したスクショでお試しください。")
+                            st.warning("画像内の馬名とこのレースの出走馬が一致しませんでした。別のレースのスクショでないか確認し、馬名とオッズが写るよう拡大してお試しください。")
                     except Exception as e:
                         st.error(f"API読み取りエラー（少し待ってから再実行してください）: {e}")
 
@@ -997,7 +1006,7 @@ elif st.session_state["selected_race_id"] is not None:
                         client = genai.Client(api_key=api_key)
                         full_race_df = df_pred[df_pred["race_id"] == rid].copy()
                         full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
-                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_markdown(index=False)
+                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_string(index=False)
                         status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
                         prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
                         res = generate_gemini_with_fallback(client, [prompt])
@@ -1107,10 +1116,10 @@ else:
                     try:
                         cnt_d, cnt_o, cnt_r = parse_draw_and_odds_from_images(batch_imgs, major_target_df, api_key)
                         if cnt_d > 0 or cnt_o > 0:
-                            st.success(f"全 {cnt_r} レース（枠順 {cnt_d}頭 / オッズ {cnt_o}頭分）を一括反映・全端末共有しました！")
+                            st.toast(f"全 {cnt_r} レース（枠順 {cnt_d}頭 / オッズ {cnt_o}頭分）を反映しました！", icon="✅")
                             st.rerun()
                         else:
-                            st.error("枠順・オッズを読み取れませんでした。馬名と馬番/オッズが写っているスクショを選択してください。")
+                            st.warning("枠順・オッズを読み取れませんでした。馬名と馬番/オッズが写っているスクショを選択してください。")
                     except Exception as e:
                         st.error(f"一括読み取りエラー（少し待ってから再実行してください）: {e}")
 
@@ -1166,7 +1175,6 @@ else:
         if len(win5_df) == 0:
             st.info("WIN5対象レースが見つかりません。")
         else:
-            # ★ 新規追加：WIN5 自動フォーメーション生成パネル（バランス強弱 / 超厳選）
             w5_mode = st.radio(
                 "WIN5点数配分",
                 ["⚖️ バランス強弱 (目安24点)", "🎯 超厳選 (目安12点)"],
