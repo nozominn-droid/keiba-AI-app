@@ -1,1273 +1,254 @@
-import streamlit as st
 import pandas as pd
 import numpy as np
+import psycopg2
 import joblib
-import json
 import os
-import re
-import time
-from PIL import Image
-from google import genai
+import warnings
+from train import build_features
+warnings.filterwarnings("ignore")
 
-st.set_page_config(page_title="競馬AI予想", page_icon="🏇", layout="centered")
+# PostgreSQLへの接続設定
+conn_params = {
+    "host": "localhost",
+    "port": 5432,
+    "dbname": "pckeiba",
+    "user": "postgres",
+    "password": "Nozomi1125"
+}
 
-st.markdown("""
-<style>
-    /* 上部のStreamlitヘッダー帯にボタンやメニューが被らないよう十分な上部余白を確保 */
-    .block-container {
-        padding-top: 3.8rem !important;
-        padding-bottom: 2.5rem !important;
-        padding-left: 0.7rem !important;
-        padding-right: 0.7rem !important;
-    }
-    /* ダークモード端末でも白背景に白文字にならないよう文字色を明示固定 */
-    .race-card {
-        border: 1px solid #d0d7de;
-        border-radius: 10px;
-        padding: 10px 12px;
-        margin-bottom: 6px;
-        background-color: #ffffff !important;
-        color: #111111 !important;
-    }
-    .race-card b, .race-card span, .race-card div {
-        color: inherit;
-    }
-    .race-title {
-        font-weight: bold;
-        font-size: 1.02rem;
-        color: #111111 !important;
-        margin-bottom: 3px;
-        line-height: 1.35;
-    }
-    .race-sub {
-        font-size: 0.8rem;
-        color: #4b5563 !important;
-        margin-bottom: 6px;
-    }
-    .race-pick {
-        font-size: 0.84rem;
-        color: #111111 !important;
-        line-height: 1.45;
-    }
-    .pick-line {
-        display: flex;
-        align-items: center;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        margin-bottom: 3px;
-    }
-    .pick-line:last-child {
-        margin-bottom: 0;
-    }
-    .pick-label {
-        flex-shrink: 0;
-        margin-right: 4px;
-    }
-    .pick-horse {
-        font-weight: bold;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        margin-right: 4px;
-    }
-    .pick-pct {
-        flex-shrink: 0;
-        color: #374151 !important;
-    }
-    .badge-g {
-        background-color: #d9534f !important;
-        color: #ffffff !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.72rem;
-        font-weight: bold;
-    }
-    .badge-c {
-        background-color: #2563eb !important;
-        color: #ffffff !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.72rem;
-        font-weight: bold;
-    }
-    .badge-pre {
-        background-color: #f59e0b !important;
-        color: #111111 !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.72rem;
-        font-weight: bold;
-    }
-    .badge-ocr-draw {
-        background-color: #0d9488 !important;
-        color: #ffffff !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.70rem;
-        font-weight: bold;
-    }
-    .badge-odds-ok {
-        background-color: #16a34a !important;
-        color: #ffffff !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.70rem;
-        font-weight: bold;
-    }
-    .badge-buy {
-        background-color: #15803d !important;
-        color: #ffffff !important;
-        padding: 1px 5px;
-        border-radius: 4px;
-        font-size: 0.72rem;
-        font-weight: bold;
-        margin-left: 4px;
-        vertical-align: middle;
-    }
-    .badge-bias {
-        background-color: #7c3aed !important;
-        color: #ffffff !important;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.72rem;
-        font-weight: bold;
-    }
-    .tag-mvp {
-        background-color: #e0f2fe !important;
-        color: #075985 !important;
-        border: 1px solid #bae6fd;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.76rem;
-        display: inline-block;
-        margin-top: 4px;
-    }
-    .tag-miss {
-        background-color: #fef3c7 !important;
-        color: #92400e !important;
-        border: 1px solid #fde68a;
-        padding: 2px 6px;
-        border-radius: 4px;
-        font-size: 0.76rem;
-        display: inline-block;
-        margin-top: 4px;
-    }
-    /* JRA公式枠番バッジ（1枠:白背景黒字 / 2〜8枠:枠色背景白字） */
-    .waku-badge {
-        display: inline-block;
-        min-width: 24px;
-        padding: 1px 5px;
-        border-radius: 4px;
-        font-weight: bold;
-        font-size: 0.80rem;
-        text-align: center;
-        margin-right: 4px;
-        line-height: 1.3;
-        vertical-align: middle;
-    }
-    .waku-1 { background-color: #ffffff !important; color: #111111 !important; border: 1px solid #6b7280; }
-    .waku-2 { background-color: #1f2937 !important; color: #ffffff !important; border: 1px solid #1f2937; }
-    .waku-3 { background-color: #dc2626 !important; color: #ffffff !important; border: 1px solid #dc2626; }
-    .waku-4 { background-color: #2563eb !important; color: #ffffff !important; border: 1px solid #2563eb; }
-    .waku-5 { background-color: #eab308 !important; color: #ffffff !important; border: 1px solid #ca8a04; text-shadow: 0 0 2px rgba(0,0,0,0.45); }
-    .waku-6 { background-color: #16a34a !important; color: #ffffff !important; border: 1px solid #16a34a; }
-    .waku-7 { background-color: #ea580c !important; color: #ffffff !important; border: 1px solid #ea580c; }
-    .waku-8 { background-color: #ec4899 !important; color: #ffffff !important; border: 1px solid #ec4899; }
+print("1. データベースから今週末（最新開催節）の出馬表を取得中（枠順確定前・仮登録にも対応）...")
 
-    /* 詳細画面の出馬表リスト行 */
-    .horse-row-box {
-        border: 1px solid #e5e7eb;
-        border-radius: 8px;
-        padding: 6px 8px;
-        background-color: #ffffff !important;
-        color: #111111 !important;
-        margin-bottom: 2px;
-    }
-    .horse-row-buy {
-        border: 2px solid #16a34a !important;
-        background-color: #f0fdf4 !important;
-    }
-    .horse-row-name {
-        font-weight: bold;
-        font-size: 0.92rem;
-        color: #111111 !important;
-    }
-    .horse-row-stats {
-        font-size: 0.80rem;
-        color: #374151 !important;
-        margin-top: 2px;
-    }
-    /* 推奨買い目ボックス（馬番のみ・明快改行レイアウト） */
-    .bet-box {
-        border: 1px solid #93c5fd;
-        border-radius: 10px;
-        padding: 10px 12px;
-        background-color: #eff6ff !important;
-        color: #111111 !important;
-        margin-bottom: 10px;
-        font-size: 0.90rem;
-        line-height: 1.5;
-    }
-    .bet-box-title {
-        font-weight: bold;
-        font-size: 0.95rem;
-        color: #1e3a8a !important;
-        margin-bottom: 6px;
-        border-bottom: 1px solid #bfdbfe;
-        padding-bottom: 3px;
-    }
-    .bet-group {
-        margin-bottom: 6px;
-        color: #111111 !important;
-    }
-    .bet-group:last-child {
-        margin-bottom: 0;
-    }
-    .bet-tag {
-        display: inline-block;
-        background-color: #1d4ed8 !important;
-        color: #ffffff !important;
-        font-weight: bold;
-        font-size: 0.74rem;
-        padding: 1px 6px;
-        border-radius: 4px;
-        margin-bottom: 2px;
-    }
-    .bet-line {
-        padding-left: 8px;
-        font-weight: bold;
-        color: #111111 !important;
-        letter-spacing: 0.02em;
-    }
-    .win5-row {
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-        padding: 4px 2px;
-        border-bottom: 1px dashed #bfdbfe;
-        font-size: 0.88rem;
-    }
-    .win5-row:last-child {
-        border-bottom: none;
-    }
-    .win5-nums {
-        font-weight: bold;
-        font-size: 0.95rem;
-        color: #1e3a8a !important;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-def calc_jra_bracket(horse_num, head_count):
-    """JRA公式規定の頭数・馬番から枠番(1〜8)を100%正確に算出"""
-    try:
-        h = int(float(horse_num))
-        n = int(float(head_count))
-    except Exception:
-        return 1
-    if h <= 0 or n <= 0:
-        return 1
-    if n <= 8:
-        return max(1, min(8, h))
-    if n <= 16:
-        single_brackets = 16 - n
-        if h <= single_brackets:
-            return h
-        return single_brackets + (h - single_brackets + 1) // 2
-    elif n == 17:
-        if h <= 14:
-            return (h + 1) // 2
-        return 8
-    else:
-        if h <= 12:
-            return (h + 1) // 2
-        elif h <= 15:
-            return 7
-        return 8
-
-def render_waku_badge(bracket_num, horse_num, is_pre=False, head_count=None):
-    """馬番と出走頭数からJRA公式枠色を確実に適用してバッジ描画"""
-    if is_pre:
-        return '<span class="waku-badge waku-1">⏳</span>'
-    try:
-        h_int = int(float(horse_num))
-        h_str = f"{h_int:02d}"
-    except Exception:
-        h_int = 1
-        h_str = "--"
-
-    if head_count is not None:
-        b = calc_jra_bracket(h_int, head_count)
-    else:
-        try:
-            b = int(float(bracket_num))
-            if b < 1 or b > 8:
-                b = 1
-        except Exception:
-            b = 1
-    return f'<span class="waku-badge waku-{b}">{h_str}</span>'
-
-@st.cache_resource
-def load_models():
-    return joblib.load("keiba_models.pkl")
-
-@st.cache_data
-def load_features():
-    return pd.read_csv(
-        "weekend_features.csv",
-        dtype={"place_code": str, "track_code": str, "grade_code": str, "class_code": str, "course_kubun": str}
-    )
-
-try:
-    artifacts = load_models()
-    df_raw = load_features()
-except Exception as e:
-    st.error(f"データ読み込みエラー: {e}")
-    st.stop()
-
-if "is_pre_draw" not in df_raw.columns:
-    df_raw["is_pre_draw"] = 0
-
-model_win = artifacts["model_win"]
-model_place = artifacts["model_place"]
-feature_cols = artifacts["feature_cols"]
-cat_dtypes = artifacts["cat_dtypes"]
-
-# 全端末・全タブ共有＆永続化ストア（@st.cache_resource + JSONファイル保存）
-SHARED_STATE_FILE = "shared_app_state.json"
-
-@st.cache_resource
-def get_shared_store():
-    store = {
-        "odds_dict": {},
-        "draw_dict": {},
-        "place_conds": {},
-        "place_bias": {},
-        "sync_version": 0
-    }
-    if os.path.exists(SHARED_STATE_FILE):
-        try:
-            with open(SHARED_STATE_FILE, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-            if isinstance(saved, dict):
-                store["odds_dict"].update(saved.get("odds_dict", {}))
-                store["draw_dict"].update(saved.get("draw_dict", {}))
-                store["place_bias"].update(saved.get("place_bias", {}))
-                store["sync_version"] = int(saved.get("sync_version", 0))
-                for k, v in saved.get("place_conds", {}).items():
-                    parts = k.split("||", 1)
-                    if len(parts) == 2:
-                        store["place_conds"][(parts[0], parts[1])] = v
-        except Exception:
-            pass
-    return store
-
-def save_shared_store():
-    store = get_shared_store()
-    store["sync_version"] = int(store.get("sync_version", 0)) + 1
-    try:
-        serializable = {
-            "odds_dict": store["odds_dict"],
-            "draw_dict": store["draw_dict"],
-            "place_bias": store["place_bias"],
-            "sync_version": store["sync_version"],
-            "place_conds": {f"{k[0]}||{k[1]}": v for k, v in store["place_conds"].items()}
-        }
-        with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(serializable, f, ensure_ascii=False)
-    except Exception:
-        pass
-
-shared_store = get_shared_store()
-
-if "page_mode" not in st.session_state:
-    st.session_state["page_mode"] = "🏇 週末予想"
-if "selected_race_id" not in st.session_state:
-    st.session_state["selected_race_id"] = None
-if "confirm_clear_odds" not in st.session_state:
-    st.session_state["confirm_clear_odds"] = False
-
-def safe_cond_code(val):
-    try:
-        c = int(float(val))
-        return c if 1 <= c <= 4 else 1
-    except Exception:
-        return 1
-
-BIAS_OPTIONS = [
-    "フラット（補正なし）",
-    "⚡ 前・内有利（先行・内枠加点）",
-    "🌊 外差し有利（末脚・外枠加点）"
-]
-
-def apply_track_bias(d):
-    """競馬場ごとの当日トラックバイアス設定に応じて勝率・複勝率の重みを動的補正"""
-    mult = np.ones(len(d), dtype=float)
-    pos_ratio = pd.to_numeric(d.get("avg3_pos_ratio", 0.5), errors="coerce").fillna(0.5).values
-    l3_rank = pd.to_numeric(d.get("avg3_last3f_rank", 6.0), errors="coerce").fillna(6.0).values
-    head_cnt = pd.to_numeric(d.get("actual_head_count", d.get("head_count", 14)), errors="coerce").fillna(14).clip(lower=1).values
-    horse_num = pd.to_numeric(d.get("horse_num", 7), errors="coerce").fillna(7).values
-    is_pre = pd.to_numeric(d.get("is_pre_draw", 0), errors="coerce").fillna(0).values
-    waku_ratio = np.where(is_pre == 1, 0.5, horse_num / head_cnt)
-
-    for idx, row in enumerate(d.itertuples()):
-        b_mode = shared_store["place_bias"].get(row.place_name, "フラット（補正なし）")
-        if b_mode == "⚡ 前・内有利（先行・内枠加点）":
-            front_score = np.clip((0.50 - pos_ratio[idx]) / 0.35, -0.6, 1.0)
-            inner_score = np.clip((0.50 - waku_ratio[idx]) / 0.50, -0.5, 0.6)
-            mult[idx] = 1.0 + 0.22 * front_score + 0.12 * inner_score
-        elif b_mode == "🌊 外差し有利（末脚・外枠加点）":
-            kire_score = np.clip((6.0 - l3_rank[idx]) / 5.0, -0.5, 1.0)
-            closer_score = np.clip((pos_ratio[idx] - 0.35) / 0.45, -0.5, 0.8)
-            outer_score = np.clip((waku_ratio[idx] - 0.50) / 0.50, -0.4, 0.5)
-            mult[idx] = 1.0 + 0.20 * kire_score + 0.14 * closer_score + 0.10 * outer_score
-
-    mult = np.clip(mult, 0.65, 1.45)
-    d["adj_win"] = d["raw_win"] * mult
-    d["adj_place"] = d["raw_place"] * np.sqrt(mult)
-    return d
-
-def run_ai_prediction(df):
-    d = df.copy()
-    d["is_ocr_draw"] = 0
-    d["actual_head_count"] = d.groupby("race_id")["horse_id"].transform("count")
-
-    if len(shared_store["draw_dict"]) > 0:
-        new_hnums = d["horse_num"].tolist()
-        has_ocr_draw = [0] * len(d)
-        for i, r in enumerate(d.itertuples()):
-            k = f"{r.race_id}_{r.horse_id}"
-            if k in shared_store["draw_dict"]:
-                info = shared_store["draw_dict"][k]
-                new_hnums[i] = int(info["umaban"])
-                has_ocr_draw[i] = 1
-        d["horse_num"] = new_hnums
-        d["has_ocr_draw"] = has_ocr_draw
-
-        race_ocr_ratio = d.groupby("race_id")["has_ocr_draw"].transform("mean")
-        d["is_ocr_draw"] = ((d["is_pre_draw"] == 1) & (race_ocr_ratio >= 0.5)).astype(int)
-        d["is_pre_draw"] = np.where(race_ocr_ratio >= 0.5, 0, d["is_pre_draw"])
-
-    d["bracket_num"] = [
-        4 if int(r.is_pre_draw) == 1 else calc_jra_bracket(r.horse_num, r.actual_head_count)
-        for r in d.itertuples()
-    ]
-
-    def get_cond(row):
-        key = (row["place_name"], "turf" if row["is_turf"] == 1 else "dirt")
-        if key in shared_store["place_conds"]:
-            return safe_cond_code(shared_store["place_conds"][key])
-        return safe_cond_code(row.get("ground_cond", 1))
-
-    d["ground_cond"] = d.apply(get_cond, axis=1)
-    d["is_heavy"] = (d["ground_cond"] >= 3).astype(int)
-
-    X = d[feature_cols].copy()
-    if (d["is_pre_draw"] == 1).any():
-        pre_mask = d["is_pre_draw"] == 1
-        X.loc[pre_mask, "bracket_num"] = 4
-        X.loc[pre_mask, "horse_num"] = (d.loc[pre_mask, "actual_head_count"] / 2.0).round().astype(int)
-
-    cat_set = set(cat_dtypes.keys())
-    for col in X.columns:
-        if col in cat_set:
-            X[col] = X[col].fillna("unknown").astype(cat_dtypes[col])
-        else:
-            X[col] = pd.to_numeric(X[col], errors="coerce").astype(float)
-
-    d["raw_win"] = model_win.predict_proba(X)[:, 1]
-    d["raw_place"] = model_place.predict_proba(X)[:, 1]
-
-    d = apply_track_bias(d)
-
-    d["AI勝率"] = d["adj_win"] / d.groupby("race_id")["adj_win"].transform("sum") * 100
-    d["AI複勝率"] = d["adj_place"] / d.groupby("race_id")["adj_place"].transform("sum") * 300
-    d["has_custom_odds"] = [
-        1 if f"{r['race_id']}_{r['horse_id']}" in shared_store["odds_dict"] else 0
-        for _, r in d.iterrows()
-    ]
-    d["オッズ"] = [
-        shared_store["odds_dict"].get(f"{r['race_id']}_{r['horse_id']}", 10.0)
-        for _, r in d.iterrows()
-    ]
-    d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
-    return d
-
-def prepare_ocr_image(up_file, max_width=1200):
-    """スマホ高解像度スクショをOCRに最適なサイズ・RGB形式へ軽量化"""
-    img = Image.open(up_file).convert("RGB")
-    if img.width > max_width:
-        ratio = max_width / float(img.width)
-        new_h = int(img.height * ratio)
-        img = img.resize((max_width, new_h), Image.Resampling.LANCZOS)
-    return img
-
-def norm_horse_name(s):
-    """馬名比較用に空白・記号・数字を除去して正規化"""
-    s = str(s).strip()
-    s = re.sub(r"[\s ・\[\]\(\)（）地外マル父0-9０-９\.\-]", "", s)
-    return s
-
-def generate_gemini_with_fallback(client, contents_payload):
-    """最新の gemini-3.5-flash-lite を優先使用し、503/429/404時も自動で別モデルへ逃がす"""
-    candidate_models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
-    last_err = None
-    for m_name in candidate_models:
-        try:
-            return client.models.generate_content(
-                model=m_name,
-                contents=contents_payload
-            )
-        except Exception as e:
-            last_err = e
-            err_str = str(e)
-            if any(code in err_str for code in ["503", "UNAVAILABLE", "429", "RESOURCE_EXHAUSTED", "404", "NOT_FOUND"]):
-                time.sleep(1)
-                continue
-            else:
-                raise e
-    raise last_err if last_err else RuntimeError("Gemini API応答が得られませんでした。")
-
-def parse_draw_and_odds_from_images(uploaded_files, target_races_df, api_key):
-    """複数枚の出馬表・オッズ画像から、馬番(umaban)と単勝オッズ(odds)を同時解析し、枠番はJRA公式ルールで算出"""
-    client = genai.Client(api_key=api_key)
-    prompt_ocr = """
-添付されたすべての競馬出馬表・オッズスクリーンショット画像から、写っている全頭の「馬名(カタカナ)」「馬番(1〜18の整数、不明ならnull)」「単勝オッズ(小数、未発表ならnull)」を読み取り、以下のJSON辞書形式のみで出力してください。
-※左側にある色付き四角内の数字が「馬番」、右端の赤い/黒い小数が「単勝オッズ」です（枠番が「--」の場合は馬番だけ読み取ってください）。
-余計な説明文やマークダウン記号（```json など）は一切不要です。
-例: {"メイショウバルク": {"umaban": 6, "odds": 3.5}, "ユウトザレン": {"umaban": 9, "odds": 4.2}}
+sql_upcoming = """
+WITH latest_date AS (
+    SELECT MAX(kaisai_nen || kaisai_tsukihi) AS max_ymd
+    FROM jvd_ra
+    WHERE keibajo_code BETWEEN '01' AND '10'
+)
+SELECT
+    ra.kaisai_nen || ra.kaisai_tsukihi || ra.keibajo_code || ra.kaisai_kai || ra.kaisai_nichime || ra.race_bango AS race_id,
+    ra.kaisai_nen AS year,
+    ra.kaisai_tsukihi AS month_day,
+    ra.keibajo_code AS place_code,
+    ra.kaisai_nichime::integer AS kaisai_day,
+    ra.course_kubun AS course_kubun,
+    ra.race_bango::integer AS race_num,
+    ra.kyosomei_hondai AS race_name,
+    ra.kyori::integer AS distance,
+    ra.track_code AS track_code,
+    ra.babajotai_code_shiba AS turf_cond,
+    ra.babajotai_code_dirt AS dirt_cond,
+    ra.tenko_code AS weather,
+    ra.grade_code AS grade_code,
+    ra.kyoso_joken_code AS class_code,
+    ra.juryo_shubetsu_code AS weight_type,
+    ra.shusso_tosu::integer AS head_count,
+    ra.hasso_jikoku AS post_time,
+    TRIM(se.ketto_toroku_bango) AS horse_id,
+    TRIM(se.bamei) AS horse_name,
+    CASE WHEN se.wakuban ~ '^[1-8]$' THEN se.wakuban::integer ELSE 0 END AS raw_bracket,
+    CASE WHEN se.umaban ~ '^[0-9]+$' THEN se.umaban::integer ELSE 0 END AS raw_horse_num,
+    se.seibetsu_code AS sex_code,
+    se.barei::integer AS age,
+    se.futan_juryo::numeric / 10.0 AS impost,
+    NULLIF(TRIM(se.kishu_code), '') AS jockey_id,
+    NULLIF(TRIM(se.chokyoshi_code), '') AS trainer_id,
+    NULLIF(TRIM(se.bataiju), '')::integer AS horse_weight,
+    se.zogen_fugo || NULLIF(TRIM(se.zogen_sa), '') AS weight_diff,
+    se.ijo_kubun_code AS ijo_kubun_code,
+    TRIM(um.ketto_joho_01a) AS sire_id,
+    TRIM(um.ketto_joho_05a) AS bms_id
+FROM jvd_ra ra
+INNER JOIN jvd_se se
+    ON ra.kaisai_nen = se.kaisai_nen
+    AND ra.kaisai_tsukihi = se.kaisai_tsukihi
+    AND ra.keibajo_code = se.keibajo_code
+    AND ra.kaisai_kai = se.kaisai_kai
+    AND ra.kaisai_nichime = se.kaisai_nichime
+    AND ra.race_bango = se.race_bango
+LEFT JOIN jvd_um um
+    ON se.ketto_toroku_bango = um.ketto_toroku_bango
+CROSS JOIN latest_date ld
+WHERE
+    (ra.kaisai_nen || ra.kaisai_tsukihi)::integer >= (ld.max_ymd::integer - 2)
+    AND ra.keibajo_code BETWEEN '01' AND '10'
+    AND ra.track_code < '50'
+ORDER BY
+    ra.kaisai_nen ASC, ra.kaisai_tsukihi ASC, ra.keibajo_code ASC, ra.race_bango ASC, raw_horse_num ASC, se.bamei ASC;
 """
-    contents_payload = [prepare_ocr_image(f) for f in uploaded_files]
-    contents_payload.append(prompt_ocr)
 
-    res = generate_gemini_with_fallback(client, contents_payload)
+with psycopg2.connect(**conn_params) as conn:
+    upcoming_df = pd.read_sql(sql_upcoming, conn)
 
-    txt = res.text.strip().replace("```json", "").replace("```", "").strip()
-    start_idx = txt.find("{")
-    end_idx = txt.rfind("}")
-    if start_idx != -1 and end_idx != -1:
-        txt = txt[start_idx:end_idx + 1]
+if len(upcoming_df) == 0:
+    print("エラー: 出馬表データが見つかりませんでした。")
+    exit()
 
-    merged_data = json.loads(txt)
-    if not isinstance(merged_data, dict):
-        return 0, 0, 0
+# ★ 修正1：WIN5対象5レースの特定（全クラス・9R〜11Rの発走時刻から日曜開催の遅い順5Rを抽出）
+all_races_meta = upcoming_df[["race_id", "year", "month_day", "place_code", "race_num", "post_time"]].drop_duplicates().copy()
+all_races_meta["ymd"] = all_races_meta["year"].astype(str) + all_races_meta["month_day"].astype(str).str.zfill(4)
+all_races_meta["dt"] = pd.to_datetime(all_races_meta["ymd"], format="%Y%m%d", errors="coerce")
+all_races_meta["post_time_num"] = pd.to_numeric(all_races_meta["post_time"], errors="coerce").fillna(0)
 
-    matched_odds_cnt = 0
-    matched_draw_cnt = 0
-    matched_races = set()
+win5_race_ids = set()
+for ymd, grp in all_races_meta.groupby("ymd"):
+    # 原則として日曜日（dayofweek == 6）のみWIN5対象とする
+    if pd.notna(grp["dt"].iloc[0]) and grp["dt"].iloc[0].dayofweek == 6:
+        # JRAのWIN5は常に11R以下（最終12Rは対象外）の発走時刻が遅い順5レース
+        cand = grp[grp["race_num"] <= 11].sort_values(["post_time_num", "race_num", "place_code"], ascending=[False, False, False]).head(5)
+        win5_race_ids.update(cand["race_id"])
 
-    for _, r_horse in target_races_df.iterrows():
-        h_name = norm_horse_name(r_horse["horse_name"])
-        h_cnt = int(r_horse.get("actual_head_count", r_horse.get("head_count", 16)))
-        for k_name, info in merged_data.items():
-            kn = norm_horse_name(k_name)
-            if not kn or not h_name:
-                continue
-            if kn != h_name and kn not in h_name and h_name not in kn:
-                continue
+# 表示対象：2勝クラス以上（010, 016, 999）＋ 万が一1勝クラス等がWIN5に含まれた場合はそのレースも自動追加
+target_df = upcoming_df[
+    upcoming_df["class_code"].isin(["010", "016", "999"]) | upcoming_df["race_id"].isin(win5_race_ids)
+].copy()
+if len(target_df) == 0:
+    target_df = upcoming_df[upcoming_df["race_num"] >= 9].copy()
 
-            key = f"{r_horse['race_id']}_{r_horse['horse_id']}"
-            if isinstance(info, (int, float)):
-                val = float(info)
-                if val >= 1.0:
-                    shared_store["odds_dict"][key] = val
-                    matched_odds_cnt += 1
-                    matched_races.add(r_horse["race_id"])
-            elif isinstance(info, dict):
-                raw_odds = info.get("odds")
-                if raw_odds is not None:
-                    try:
-                        val = float(raw_odds)
-                        if val >= 1.0:
-                            shared_store["odds_dict"][key] = val
-                            matched_odds_cnt += 1
-                            matched_races.add(r_horse["race_id"])
-                    except Exception:
-                        pass
+race_pre_flag = target_df.groupby("race_id")["raw_horse_num"].transform(lambda s: int((s == 0).any()))
+target_df["is_pre_draw"] = race_pre_flag
 
-                raw_u = info.get("umaban")
-                if raw_u is not None:
-                    try:
-                        u_int = int(float(raw_u))
-                        if 1 <= u_int <= 18:
-                            w_int = calc_jra_bracket(u_int, h_cnt)
-                            shared_store["draw_dict"][key] = {"waku": w_int, "umaban": u_int}
-                            matched_draw_cnt += 1
-                            matched_races.add(r_horse["race_id"])
-                    except Exception:
-                        pass
-            break
+target_df["seq_num"] = target_df.groupby("race_id").cumcount() + 1
+target_df["horse_num"] = np.where(target_df["is_pre_draw"] == 1, target_df["seq_num"], target_df["raw_horse_num"])
+target_df["bracket_num"] = np.where(target_df["is_pre_draw"] == 1, 4, target_df["raw_bracket"])
+target_df["head_count"] = np.where(
+    target_df["head_count"].isna() | (target_df["head_count"] <= 0),
+    target_df.groupby("race_id")["horse_id"].transform("count"),
+    target_df["head_count"]
+)
 
-    if matched_odds_cnt > 0 or matched_draw_cnt > 0:
-        save_shared_store()
-    return matched_draw_cnt, matched_odds_cnt, len(matched_races)
+place_map = {
+    "01": "札幌", "02": "函館", "03": "福島", "04": "新潟", "05": "東京",
+    "06": "中山", "07": "中京", "08": "京都", "09": "阪神", "10": "小倉"
+}
+target_df["place_name"] = target_df["place_code"].map(place_map).fillna("不明")
 
-def generate_recommended_bets(race_df, min_win_pct, min_ev):
-    """枠順確定後の馬番のみのシンプルな買い目文字列を生成"""
-    df_w = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
-    df_p = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
+def make_class_label(row):
+    g = str(row["grade_code"]).strip()
+    if g == "A": return "G1"
+    if g == "B": return "G2"
+    if g == "C": return "G3"
+    if g == "D": return "重賞"
+    c = str(row["class_code"]).strip()
+    if c == "999": return "OP/L"
+    if c == "016": return "3勝"
+    if c == "010": return "2勝"
+    if c == "005": return "1勝"
+    return "特別"
 
-    filtered = race_df[
-        (race_df["AI勝率"] >= min_win_pct) & (race_df["期待値"] >= min_ev)
-    ].sort_values("期待値", ascending=False)
+target_df["class_label"] = target_df.apply(make_class_label, axis=1)
+target_df["is_win5"] = target_df["race_id"].isin(win5_race_ids).astype(int)
 
-    def fmt_num(row):
-        return f"{int(row['horse_num']):02d}"
+print("2. 過去データと結合してVer.2.7特徴量を計算中...")
+past_df = pd.read_csv(
+    "raw_data.csv",
+    dtype={
+        "race_id": str,
+        "horse_id": str,
+        "place_code": str,
+        "track_code": str,
+        "grade_code": str,
+        "class_code": str,
+        "course_kubun": str,
+        "jockey_id": str,
+        "trainer_id": str,
+        "sire_id": str,
+        "bms_id": str
+    }
+)
+artifacts = joblib.load("keiba_models.pkl")
 
-    if len(filtered) > 0:
-        win_picks = filtered.head(2)
-        win_str = "/".join([fmt_num(r) for _, r in win_picks.iterrows()])
+def normalize_horse_id(s):
+    return s.astype(str).str.strip().str.replace(r"\.0$", "", regex=True).str.zfill(10)
+
+target_df["race_id"] = target_df["race_id"].astype(str).str.strip()
+target_df["horse_id"] = normalize_horse_id(target_df["horse_id"])
+past_df["race_id"] = past_df["race_id"].astype(str).str.strip()
+past_df["horse_id"] = normalize_horse_id(past_df["horse_id"])
+
+target_horses = set(target_df["horse_id"])
+past_sub = past_df[past_df["horse_id"].isin(target_horses)].copy()
+past_sub = past_sub[~past_sub["race_id"].isin(set(target_df["race_id"]))].copy()
+
+past_sub["is_upcoming"] = 0
+target_df["is_upcoming"] = 1
+
+combined = pd.concat([past_sub, target_df], ignore_index=True)
+combined_feat, _ = build_features(combined, ref_stats=artifacts["ref_stats"])
+
+final_upcoming = combined_feat[combined_feat["is_upcoming"] == 1].copy()
+
+X = final_upcoming[artifacts["feature_cols"]].copy()
+if (final_upcoming["is_pre_draw"] == 1).any():
+    pre_mask = final_upcoming["is_pre_draw"] == 1
+    X.loc[pre_mask, "bracket_num"] = 4
+    X.loc[pre_mask, "horse_num"] = (final_upcoming.loc[pre_mask, "head_count"] / 2.0).round().astype(int)
+
+cat_set = set(artifacts["cat_dtypes"].keys())
+for col in X.columns:
+    if col in cat_set:
+        X[col] = X[col].fillna("unknown").astype(artifacts["cat_dtypes"][col])
     else:
-        win_str = "該当なし"
+        X[col] = pd.to_numeric(X[col], errors="coerce").astype(float)
 
-    axis = df_p.iloc[0]
-    opp_candidates = []
-    for _, r in df_w.head(3).iterrows():
-        if r["horse_id"] != axis["horse_id"] and r["horse_id"] not in [x["horse_id"] for x in opp_candidates]:
-            opp_candidates.append(r)
-    for _, r in filtered.iterrows():
-        if r["horse_id"] != axis["horse_id"] and r["horse_id"] not in [x["horse_id"] for x in opp_candidates]:
-            opp_candidates.append(r)
-    opps_umaren = opp_candidates[:3]
-    opp_str = "/".join([fmt_num(r) for r in opps_umaren])
-    umaren_str = f"軸 {fmt_num(axis)} 相手 {opp_str}"
+raw_win = artifacts["model_win"].predict_proba(X)[:, 1]
+raw_place = artifacts["model_place"].predict_proba(X)[:, 1]
+final_upcoming["raw_win"] = raw_win
+final_upcoming["raw_place"] = raw_place
+final_upcoming["init_win_rate"] = final_upcoming["raw_win"] / final_upcoming.groupby("race_id")["raw_win"].transform("sum") * 100
+final_upcoming["init_place_rate"] = final_upcoming["raw_place"] / final_upcoming.groupby("race_id")["raw_place"].transform("sum") * 300
 
-    col1 = [axis]
-    col2 = []
-    for _, r in pd.concat([df_w.head(3), df_p.head(3)]).drop_duplicates("horse_id").iterrows():
-        if r["horse_id"] != axis["horse_id"]:
-            col2.append(r)
-        if len(col2) >= 2:
-            break
+for sc_col, rk_col in [
+    ("init_win_rate", "rk_total"),
+    ("score_speed", "rk_speed"),
+    ("score_course", "rk_course"),
+    ("score_pace", "rk_pace"),
+    ("score_level", "rk_level"),
+    ("score_blood", "rk_blood"),
+]:
+    final_upcoming[rk_col] = final_upcoming.groupby("race_id")[sc_col].rank(ascending=False, method="min")
 
-    col3 = list(col2)
-    for _, r in pd.concat([df_w.head(4), filtered.head(3)]).drop_duplicates("horse_id").iterrows():
-        if r["horse_id"] != axis["horse_id"] and r["horse_id"] not in [x["horse_id"] for x in col3]:
-            col3.append(r)
-        if len(col3) >= 4:
-            break
+final_upcoming["sort_sub"] = np.where(final_upcoming["is_pre_draw"] == 1, -final_upcoming["init_win_rate"], final_upcoming["horse_num"])
+final_upcoming = final_upcoming.sort_values(["month_day", "place_code", "race_num", "sort_sub"]).drop(columns=["sort_sub"]).reset_index(drop=True)
 
-    c1_str = fmt_num(col1[0])
-    c2_str = "/".join([fmt_num(r) for r in col2])
-    c3_str = "/".join([fmt_num(r) for r in col3])
+final_upcoming.to_csv("weekend_features.csv", index=False, encoding="utf-8-sig")
+w5_races = final_upcoming[final_upcoming["is_win5"] == 1][["month_day", "place_name", "race_num", "race_name"]].drop_duplicates()
+print(f"3. 'weekend_features.csv' を保存完了（WIN5対象抽出: {len(w5_races)}R）")
+for _, r in w5_races.iterrows():
+    print(f"   [WIN5] {r['month_day']} {r['place_name']}{r['race_num']}R {str(r['race_name']).strip()}")
 
-    return win_str, umaren_str, c1_str, c2_str, c3_str, set(filtered["horse_id"].astype(str))
-
-df_pred = run_ai_prediction(df_raw)
-sync_ver = int(shared_store.get("sync_version", 0))
-
-# 上部ナビゲーション（Streamlit帯の下に確実に配置）
-if st.session_state["selected_race_id"] is None:
-    nav = st.radio(
-        "メニュー",
-        ["🏇 週末予想", "📊 回顧・要素分析"],
-        index=0 if st.session_state["page_mode"] == "🏇 週末予想" else 1,
-        horizontal=True,
-        label_visibility="collapsed"
-    )
-    if nav != st.session_state["page_mode"]:
-        st.session_state["page_mode"] = nav
-        st.rerun()
-
-# ==============================================================================
-# 【ページB】📊 回顧・要素分析タブ
-# ==============================================================================
-if st.session_state["selected_race_id"] is None and st.session_state["page_mode"] == "📊 回顧・要素分析":
-    st.markdown("### 📊 回顧・要素分析")
-    if not os.path.exists("review_results.csv"):
-        st.info("まだ確定済みの照合データがありません。週末のレース終了後に `update_weekend.bat` を実行すると自動集計されます。")
+confirmed_upcoming = final_upcoming[final_upcoming["is_pre_draw"] == 0].copy()
+hist_cols = [
+    "race_id", "year", "month_day", "place_name", "race_num", "race_name", "class_label", "is_win5",
+    "horse_id", "horse_num", "horse_name", "init_win_rate", "init_place_rate",
+    "rk_total", "rk_speed", "rk_course", "rk_pace", "rk_level", "rk_blood"
+]
+if len(confirmed_upcoming) > 0:
+    new_hist = confirmed_upcoming[hist_cols].copy()
+    if os.path.exists("prediction_history.csv"):
+        old_hist = pd.read_csv("prediction_history.csv", dtype={"race_id": str, "horse_id": str})
+        old_hist = old_hist[~old_hist["race_id"].isin(set(new_hist["race_id"]))]
+        all_hist = pd.concat([old_hist, new_hist], ignore_index=True)
     else:
-        rev_df = pd.read_csv("review_results.csv", dtype={"race_id": str})
-        if len(rev_df) == 0:
-            st.info("確定済みレースデータがまだ0件です。")
-        else:
-            rev_df["ymd"] = rev_df["year"].astype(str) + rev_df["month_day"].astype(str).str.zfill(4)
-            ymds = sorted(rev_df["ymd"].unique())
-            period = st.radio("集計範囲", ["全期間", "直近2開催日"], horizontal=True, label_visibility="collapsed")
-            if period == "直近2開催日" and len(ymds) >= 2:
-                rev_df = rev_df[rev_df["ymd"].isin(ymds[-2:])]
+        all_hist = new_hist
+    all_hist.to_csv("prediction_history.csv", index=False, encoding="utf-8-sig")
 
-            total_races = rev_df["race_id"].nunique()
-            st.caption(f"集計対象: **{total_races} レース**（確定着順・単勝払戻ベース）")
+if os.path.exists("prediction_history.csv"):
+    all_hist = pd.read_csv("prediction_history.csv", dtype={"race_id": str, "horse_id": str})
+    print("4. 過去の予測履歴と確定レース結果を自動照合中...")
+    sql_results = """
+    SELECT
+        kaisai_nen || kaisai_tsukihi || keibajo_code || kaisai_kai || kaisai_nichime || race_bango AS race_id,
+        TRIM(ketto_toroku_bango) AS horse_id,
+        kakutei_chakujun::integer AS actual_rank,
+        tansho_odds::numeric / 10.0 AS actual_odds
+    FROM jvd_se
+    WHERE kaisai_nen >= '2026'
+      AND kakutei_chakujun ~ '^[0-9]+$'
+      AND kakutei_chakujun::integer >= 1;
+    """
+    with psycopg2.connect(**conn_params) as conn:
+        res_df = pd.read_sql(sql_results, conn)
 
-            elements = [
-                ("🤖 総合値 (AI1位)", "rk_total"),
-                ("⚡ スピード指数", "rk_speed"),
-                ("🏔️ コース(馬場)適性", "rk_course"),
-                ("🔄 レース展開", "rk_pace"),
-                ("🔥 レースレベル", "rk_level"),
-                ("🧬 血統", "rk_blood"),
-            ]
-
-            summary_rows = []
-            for label, col in elements:
-                top1 = rev_df[rev_df[col] == 1].drop_duplicates("race_id")
-                if len(top1) == 0:
-                    continue
-                win_rate = (top1["actual_rank"] == 1).mean() * 100
-                plc_rate = (top1["actual_rank"] <= 3).mean() * 100
-                roi = (top1[top1["actual_rank"] == 1]["actual_odds"].sum() / len(top1)) * 100
-                summary_rows.append({
-                    "要素名": label,
-                    "勝率": f"{win_rate:.1f}%",
-                    "3着内": f"{plc_rate:.1f}%",
-                    "単回収": f"{roi:.0f}%" + ("🔥" if roi >= 100 else "")
-                })
-
-            st.markdown("#### 1. 要素別予想(総合)")
-            st.dataframe(pd.DataFrame(summary_rows), hide_index=True, use_container_width=True)
-
-            st.markdown("#### 2. 要素別予想(クラス)")
-            st.caption("※タップすると重賞・WIN5・その他ごとの単勝率・複勝率・回収率を表示します")
-
-            for label, col in elements:
-                top1_all = rev_df[rev_df[col] == 1].drop_duplicates("race_id").sort_values("ymd", ascending=False)
-                if len(top1_all) == 0:
-                    continue
-                overall_win = (top1_all["actual_rank"] == 1).mean() * 100
-                overall_roi = (top1_all[top1_all["actual_rank"] == 1]["actual_odds"].sum() / len(top1_all)) * 100
-
-                with st.expander(f"{label} ｜ 単勝率 {overall_win:.1f}% / 回収率 {overall_roi:.0f}%"):
-                    cat_rows = []
-                    for cat_name, mask in [
-                        ("🏆 重賞", top1_all["class_label"].isin(["G1", "G2", "G3", "重賞"])),
-                        ("🎯 WIN5", top1_all["is_win5"] == 1),
-                        ("📋 その他", ~top1_all["class_label"].isin(["G1", "G2", "G3", "重賞"]) & (top1_all["is_win5"] != 1)),
-                    ]:
-                        sub = top1_all[mask]
-                        if len(sub) > 0:
-                            c_win = (sub["actual_rank"] == 1).mean() * 100
-                            c_plc = (sub["actual_rank"] <= 3).mean() * 100
-                            c_roi = (sub[sub["actual_rank"] == 1]["actual_odds"].sum() / len(sub)) * 100
-                            cat_rows.append({
-                                "レース区分": f"{cat_name} ({len(sub)}R)",
-                                "単勝率": f"{c_win:.1f}%",
-                                "複勝率": f"{c_plc:.1f}%",
-                                "回収率": f"{c_roi:.0f}%"
-                            })
-                    if cat_rows:
-                        st.dataframe(pd.DataFrame(cat_rows), hide_index=True, use_container_width=True)
-
-            st.markdown("#### 3. 直近重賞・WIN5回顧")
-            all_rev_full = pd.read_csv("review_results.csv", dtype={"race_id": str})
-            all_rev_full["ymd"] = all_rev_full["year"].astype(str) + all_rev_full["month_day"].astype(str).str.zfill(4)
-            recent_ymds = sorted(all_rev_full["ymd"].unique())[-2:]
-            last_weekend_df = all_rev_full[all_rev_full["ymd"].isin(recent_ymds)]
-            major_df = last_weekend_df[
-                last_weekend_df["class_label"].isin(["G1", "G2", "G3"]) | (last_weekend_df["is_win5"] == 1)
-            ].copy()
-
-            if len(major_df) == 0:
-                st.info("前回のG1・G2・G3・WIN5対象レースの確定データがまだありません。")
-            else:
-                st.caption(f"前回開催のG1・G2・G3・WIN5対象 全{major_df['race_id'].nunique()}レース")
-                elem_short = [
-                    ("⚡スピード指数", "rk_speed"),
-                    ("🏔️コース(馬場)適性", "rk_course"),
-                    ("🔄レース展開", "rk_pace"),
-                    ("🔥レースレベル", "rk_level"),
-                    ("🧬血統", "rk_blood"),
-                ]
-                for rid, grp in major_df.sort_values(["ymd", "race_num", "race_id"], ascending=[False, False, True]).groupby("race_id", sort=False):
-                    r0 = grp.iloc[0]
-                    winner_rows = grp[grp["actual_rank"] == 1]
-                    ai_top = grp[grp["rk_total"] == 1].iloc[0]
-                    hit_mark = "✅" if ai_top["actual_rank"] == 1 else ("🔺" if ai_top["actual_rank"] <= 3 else "❌")
-
-                    tags = []
-                    if r0["class_label"] in ["G1", "G2", "G3"]:
-                        tags.append(f"<span class='badge-g'>{r0['class_label']}</span>")
-                    if r0["is_win5"] == 1:
-                        tags.append("<span class='badge-c'>WIN5</span>")
-                    tag_html = " ".join(tags)
-
-                    if len(winner_rows) > 0:
-                        w = winner_rows.iloc[0]
-                        w_str = f"{int(w['horse_num'])}番 {w['horse_name']} ({w['actual_odds']:.1f}倍)"
-                        win_factors = [
-                            f"{ename}({int(w[ecol])}位)"
-                            for ename, ecol in elem_short
-                            if pd.notna(w[ecol]) and int(w[ecol]) <= 2
-                        ]
-                        factor_str = " / ".join(win_factors) if win_factors else "伏兵台頭（全要素3位以下）"
-                    else:
-                        w_str = "-"
-                        factor_str = "-"
-
-                    if ai_top["actual_rank"] != 1:
-                        weak_factors = [
-                            f"{ename}({int(ai_top[ecol])}位)"
-                            for ename, ecol in elem_short
-                            if pd.notna(ai_top[ecol]) and int(ai_top[ecol]) >= 5
-                        ]
-                        weak_str = "・".join(weak_factors) if weak_factors else "僅差の展開・位置取り差"
-                        diag_html = f'<div class="tag-mvp">💡 1着馬の勝因要素: {factor_str}</div><br><div class="tag-miss">⚠️ AI本命の弱点要素: {weak_str}</div>'
-                    else:
-                        diag_html = f'<div class="tag-mvp">🎯 的中根拠（上位要素）: {factor_str}</div>'
-
-                    st.markdown(f"""
-                    <div class="race-card">
-                        <div class="race-title">{hit_mark} {tag_html} {r0['place_name']}{r0['race_num']}R {str(r0['race_name']).strip()}</div>
-                        <div class="race-pick" style="margin-top:4px;">
-                            AI1位: <b>{int(ai_top['horse_num'])}番 {ai_top['horse_name']}</b> → <b>{int(ai_top['actual_rank'])}着</b><br>
-                            1着馬: <b>{w_str}</b>
-                        </div>
-                        {diag_html}
-                    </div>
-                    """, unsafe_allow_html=True)
-
-# ==============================================================================
-# 【ページA-2】レース詳細ビュー（枠順＋オッズOCR対応 ＋ 推奨買い目 ＋ 枠色バッジ）
-# ==============================================================================
-elif st.session_state["selected_race_id"] is not None:
-    rid = st.session_state["selected_race_id"]
-    race_df = df_pred[df_pred["race_id"] == rid].copy().reset_index(drop=True)
-
-    if len(race_df) == 0:
-        st.session_state["selected_race_id"] = None
-        st.rerun()
-
-    nav_d1, nav_d2 = st.columns([2.2, 1.0])
-    with nav_d1:
-        if st.button("← ホーム（レース一覧）へ戻る", use_container_width=True):
-            st.session_state["selected_race_id"] = None
-            st.rerun()
-    with nav_d2:
-        if st.button("🔄 最新同期", use_container_width=True):
-            st.rerun()
-
-    r0 = race_df.iloc[0]
-    race_head_cnt = len(race_df)
-    is_pre = int(r0["is_pre_draw"]) == 1
-    is_ocr_draw = int(r0.get("is_ocr_draw", 0)) == 1
-    md_str = f"{str(r0['month_day']).zfill(4)[:2]}/{str(r0['month_day']).zfill(4)[2:]}"
-    surf_str = "芝" if r0["is_turf"] == 1 else "ダ"
-    surf_key = "turf" if r0["is_turf"] == 1 else "dirt"
-    cond_names = {1: "良", 2: "稍重", 3: "重", 4: "不良"}
-    cond_map = {"良": 1, "稍重": 2, "重": 3, "不良": 4}
-    cur_cond_num = safe_cond_code(r0["ground_cond"])
-    cur_cond = cond_names.get(cur_cond_num, "良")
-
-    status_tag = " `⏳枠順未定・仮予想`" if is_pre else (" `📸画像枠順反映済`" if is_ocr_draw else "")
-    st.markdown(f"### {r0['place_name']}{r0['race_num']}R {str(r0['race_name']).strip()}{status_tag}")
-
-    d_c1, d_c2 = st.columns([2, 1])
-    with d_c1:
-        st.caption(f"{md_str} ｜ {r0['class_label']} ｜ {surf_str}{r0['distance']}m ｜ {race_head_cnt}頭")
-    with d_c2:
-        sel_detail_cond = st.selectbox(
-            f"{surf_str}馬場",
-            list(cond_map.keys()),
-            index=max(0, min(3, cur_cond_num - 1)),
-            key=f"detail_cond_{rid}_{sync_ver}",
-            label_visibility="collapsed"
-        )
-        if cond_map[sel_detail_cond] != cur_cond_num:
-            shared_store["place_conds"][(r0["place_name"], surf_key)] = cond_map[sel_detail_cond]
-            save_shared_store()
-            st.rerun()
-
-    cur_bias = shared_store["place_bias"].get(r0["place_name"], "フラット（補正なし）")
-    sel_detail_bias = st.selectbox(
-        f"{r0['place_name']} トラックバイアス補正",
-        BIAS_OPTIONS,
-        index=BIAS_OPTIONS.index(cur_bias) if cur_bias in BIAS_OPTIONS else 0,
-        key=f"detail_bias_{rid}_{sync_ver}"
-    )
-    if sel_detail_bias != cur_bias:
-        shared_store["place_bias"][r0["place_name"]] = sel_detail_bias
-        save_shared_store()
-        st.rerun()
-
-    with st.expander("🎯 期待値 × 勝率フィルター設定（大穴の無差別買いを除外）", expanded=False):
-        f_c1, f_c2 = st.columns(2)
-        with f_c1:
-            min_win_pct = st.slider("最低 AI勝率 (%)", min_value=0.0, max_value=25.0, value=8.0, step=1.0, key=f"f_win_{rid}")
-        with f_c2:
-            min_ev = st.slider("最低 期待値 (EV)", min_value=0.80, max_value=2.00, value=1.15, step=0.05, key=f"f_ev_{rid}")
-        only_filtered = st.checkbox("フィルター通過馬（🎯買い）のみ絞り込み表示", value=False, key=f"f_only_{rid}")
-
-    if f"f_win_{rid}" not in st.session_state:
-        min_win_pct = 8.0
-    if f"f_ev_{rid}" not in st.session_state:
-        min_ev = 1.15
-    if f"f_only_{rid}" not in st.session_state:
-        only_filtered = False
-
-    win_bet_str, umaren_bet_str, c1_str, c2_str, c3_str, buy_horse_ids = generate_recommended_bets(
-        race_df, min_win_pct, min_ev
-    )
-
-    if is_pre:
-        st.info("⏳ 枠順確定後に「AI推奨買い目」が表示されます（下の「📸 出馬表・オッズ画像から枠順＆オッズ入力」またはホームの一括入力からスクショを入れると即座に枠順確定・買い目表示に切り替わります）。")
-    else:
-        bias_badge_html = f' <span class="badge-bias">{cur_bias.split("（")[0]}</span>' if cur_bias != "フラット（補正なし）" else ""
-        st.markdown(f"""
-        <div class="bet-box">
-            <div class="bet-box-title">💡 AI推奨買い目（自動生成）{bias_badge_html}</div>
-            <div class="bet-group">
-                <span class="bet-tag">単勝</span>
-                <div class="bet-line">{win_bet_str}</div>
-            </div>
-            <div class="bet-group">
-                <span class="bet-tag">馬連/ワイド</span>
-                <div class="bet-line">{umaren_bet_str}</div>
-            </div>
-            <div class="bet-group">
-                <span class="bet-tag">3連複</span>
-                <div class="bet-line">1列目:{c1_str}</div>
-                <div class="bet-line">2列目:{c2_str}</div>
-                <div class="bet-line">3列目:{c3_str}</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
-
-    sort_options = ["AI勝率順", "複勝軸順", "期待値順"]
-    sort_mode = st.radio(
-        "並び順",
-        sort_options,
-        index=0,
-        horizontal=True,
-        label_visibility="collapsed"
-    )
-    if sort_mode == "AI勝率順":
-        race_df = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
-    elif sort_mode == "複勝軸順":
-        race_df = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
-    else:
-        race_df = race_df.sort_values("期待値", ascending=False).reset_index(drop=True)
-
-    if only_filtered:
-        race_df = race_df[race_df["horse_id"].astype(str).isin(buy_horse_ids)].reset_index(drop=True)
-
-    def get_badge(row):
-        w, p = row["AI勝率"], row["AI複勝率"]
-        if w >= 25.0 and p >= 65.0: return "🥇"
-        if p >= 55.0: return "🛡️"
-        if w >= 15.0 and p < 40.0: return "⚡"
-        if p >= 30.0: return "💎"
-        return ""
-
-    st.caption(f"凡例: 🥇鉄板 🛡️軸 ⚡一発 💎穴 🎯買い(勝率{min_win_pct:.0f}%↑ & EV{min_ev:.2f}↑)")
-
-    if len(race_df) == 0:
-        st.info("現在のフィルター条件（勝率・期待値）に一致する馬がいません。上の「期待値 × 勝率フィルター設定」の基準を少し下げてください。")
-
-    for idx, row in race_df.iterrows():
-        h_id = str(row["horse_id"])
-        odds_key = f"{rid}_{h_id}"
-        cur_odds = float(shared_store["odds_dict"].get(odds_key, 10.0))
-        ev_val = (row["AI勝率"] / 100.0) * cur_odds
-        is_buy = h_id in buy_horse_ids
-        ev_mark = "🔥" if ev_val >= min_ev else ""
-        buy_tag = '<span class="badge-buy">🎯買い</span>' if is_buy else ""
-        box_cls = "horse-row-box horse-row-buy" if is_buy else "horse-row-box"
-        badge_str = get_badge(row)
-        w_badge = render_waku_badge(row["bracket_num"], row["horse_num"], is_pre=is_pre, head_count=race_head_cnt)
-
-        col_info, col_odds = st.columns([2.4, 1.0])
-        with col_info:
-            st.markdown(f"""
-            <div class="{box_cls}">
-                <div class="horse-row-name">{w_badge} {row['horse_name']} {badge_str}{buy_tag}</div>
-                <div class="horse-row-stats">
-                    勝率 <b>{row['AI勝率']:.1f}%</b> ｜ 複勝 <b>{row['AI複勝率']:.0f}%</b> ｜ 期待値 <b>{ev_val:.2f}{ev_mark}</b>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-        with col_odds:
-            new_odds = st.number_input(
-                "単勝オッズ",
-                min_value=1.0,
-                max_value=999.9,
-                value=cur_odds,
-                step=0.1,
-                format="%.1f",
-                key=f"num_odds_{rid}_{h_id}_{sort_mode}_v{sync_ver}",
-                label_visibility="collapsed"
-            )
-            if abs(new_odds - cur_odds) > 0.01:
-                shared_store["odds_dict"][odds_key] = float(new_odds)
-                save_shared_store()
-                st.rerun()
-
-    api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
-
-    with st.expander("📸 出馬表・オッズ画像から枠順＆オッズ自動入力", expanded=is_pre):
-        if not api_key:
-            st.warning("SecretsにGEMINI_API_KEYを設定すると利用できます。")
-        else:
-            st.caption("※枠順確定後の出馬表スクショを入れると、枠番・馬番・オッズを同時反映してAI予想を再計算します。")
-            uploaded_imgs = st.file_uploader(
-                "netkeibaの出馬表・オッズ画面スクショを選択（複数枚可）",
-                type=["png", "jpg", "jpeg"],
-                accept_multiple_files=True,
-                key=f"up_{rid}_v{sync_ver}"
-            )
-            if uploaded_imgs and st.button("画像を読み取って枠順・オッズ反映", use_container_width=True):
-                with st.spinner("Geminiが画像から枠番・馬番・単勝オッズを一括読み取り中..."):
-                    try:
-                        full_race_df = df_pred[df_pred["race_id"] == rid]
-                        cnt_d, cnt_o, _ = parse_draw_and_odds_from_images(uploaded_imgs, full_race_df, api_key)
-                        if cnt_d > 0 or cnt_o > 0:
-                            st.toast(f"枠順 {cnt_d}頭・オッズ {cnt_o}頭分を反映しました！", icon="✅")
-                            st.rerun()
-                        else:
-                            st.warning("画像内の馬名とこのレースの出走馬が一致しませんでした。別のレースのスクショでないか確認し、馬名とオッズが写るよう拡大してお試しください。")
-                    except Exception as e:
-                        st.error(f"API読み取りエラー（少し待ってから再実行してください）: {e}")
-
-    with st.expander("🤖 Gemini AI に買い目・展開を質問する", expanded=False):
-        if not api_key:
-            st.warning("SecretsにGEMINI_API_KEYを設定すると利用できます。")
-        else:
-            q = st.text_input("質問を入力", placeholder="例：3連複の軸1頭と相手4頭を絞って")
-            if st.button("AI分析を実行", use_container_width=True) and q:
-                with st.spinner("分析中..."):
-                    try:
-                        client = genai.Client(api_key=api_key)
-                        full_race_df = df_pred[df_pred["race_id"] == rid].copy()
-                        full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
-                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値"]].to_string(index=False)
-                        status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
-                        prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
-                        res = generate_gemini_with_fallback(client, [prompt])
-                        st.markdown(res.text)
-                    except Exception as e:
-                        st.error(f"AI分析エラー: {e}")
-
-    if st.button("← 一覧へ戻る", key="bottom_back", use_container_width=True):
-        st.session_state["selected_race_id"] = None
-        st.rerun()
-
-# ==============================================================================
-# 【ページA-1】ホーム画面（開催場選択 ＆ 馬場・バイアス設定 ＆ 全レース一括画像入力 ＆ 一覧）
-# ==============================================================================
-else:
-    df_pred["ymd_label"] = df_pred["month_day"].apply(lambda x: f"{str(x).zfill(4)[:2]}/{str(x).zfill(4)[2:]}")
-    ymd_list = df_pred["ymd_label"].unique().tolist()
-    selected_ymd = st.radio("📅 開催日", ymd_list, horizontal=True, label_visibility="collapsed") if len(ymd_list) > 1 else ymd_list[0]
-    day_df = df_pred[df_pred["ymd_label"] == selected_ymd].copy()
-
-    places = day_df["place_name"].unique().tolist()
-    if "active_place" not in st.session_state or st.session_state["active_place"] not in places:
-        st.session_state["active_place"] = places[0]
-
-    target_cond_place = st.session_state["active_place"]
-    c1, c2 = st.columns(2)
-    cond_map = {"良": 1, "稍": 2, "重": 3, "不": 4}
-    with c1:
-        cur_t = safe_cond_code(shared_store["place_conds"].get((target_cond_place, "turf"), 1))
-        sel_t = st.selectbox(f"{target_cond_place} 芝馬場", list(cond_map.keys()), index=max(0, min(3, cur_t - 1)), key=f"t_{target_cond_place}_{sync_ver}")
-        if cond_map[sel_t] != cur_t:
-            shared_store["place_conds"][(target_cond_place, "turf")] = cond_map[sel_t]
-            save_shared_store()
-            st.rerun()
-    with c2:
-        cur_d = safe_cond_code(shared_store["place_conds"].get((target_cond_place, "dirt"), 1))
-        sel_d = st.selectbox(f"{target_cond_place} ダート馬場", list(cond_map.keys()), index=max(0, min(3, cur_d - 1)), key=f"d_{target_cond_place}_{sync_ver}")
-        if cond_map[sel_d] != cur_d:
-            shared_store["place_conds"][(target_cond_place, "dirt")] = cond_map[sel_d]
-            save_shared_store()
-            st.rerun()
-
-    cur_bias_home = shared_store["place_bias"].get(target_cond_place, "フラット（補正なし）")
-    sel_bias_home = st.selectbox(
-        f"🧭 {target_cond_place} 当日トラックバイアス補正",
-        BIAS_OPTIONS,
-        index=BIAS_OPTIONS.index(cur_bias_home) if cur_bias_home in BIAS_OPTIONS else 0,
-        key=f"bias_{target_cond_place}_{sync_ver}"
-    )
-    if sel_bias_home != cur_bias_home:
-        shared_store["place_bias"][target_cond_place] = sel_bias_home
-        save_shared_store()
-        st.rerun()
-
-    entered_odds_cnt = len(shared_store["odds_dict"])
-    entered_draw_cnt = len(shared_store["draw_dict"])
-    total_entered = entered_odds_cnt + entered_draw_cnt
-    r_c1, r_c2 = st.columns([2.2, 1.0])
-    with r_c1:
-        if st.button(f"🔄 他端末と同期（オッズ:{entered_odds_cnt} / 枠順:{entered_draw_cnt}）", use_container_width=True):
-            st.rerun()
-    with r_c2:
-        if st.button("🗑️ データ消去", disabled=(total_entered == 0), use_container_width=True):
-            st.session_state["confirm_clear_odds"] = True
-            st.rerun()
-
-    if st.session_state.get("confirm_clear_odds", False):
-        st.warning(f"⚠️ 現在登録されている共有データ（オッズ {entered_odds_cnt}頭分 / 画像枠順 {entered_draw_cnt}頭分）をすべて消去して初期状態に戻しますか？")
-        conf_c1, conf_c2 = st.columns(2)
-        with conf_c1:
-            if st.button("✅ はい、すべて消去する", type="primary", use_container_width=True):
-                shared_store["odds_dict"].clear()
-                shared_store["draw_dict"].clear()
-                save_shared_store()
-                st.session_state["confirm_clear_odds"] = False
-                st.rerun()
-        with conf_c2:
-            if st.button("キャンセル", use_container_width=True):
-                st.session_state["confirm_clear_odds"] = False
-                st.rerun()
-
-    api_key = st.secrets.get("GEMINI_API_KEY") or os.environ.get("GEMINI_API_KEY")
-    total_day_races = day_df["race_id"].nunique()
-
-    with st.expander(f"📸 全レース 枠順＆オッズ画像一括入力（2勝クラス〜重賞・WIN5 全{total_day_races}R対応）", expanded=False):
-        st.caption("※2勝クラス・3勝クラス・重賞・WIN5のどのレースの出馬表・オッズスクショでも、複数枚まとめて選択すると該当レースへ自動振り分けして反映します。")
-        if not api_key:
-            st.warning("SecretsにGEMINI_API_KEYを設定すると利用できます。")
-        else:
-            batch_imgs = st.file_uploader(
-                "出馬表・オッズスクショを複数枚まとめて選択（どのレースでもOK）",
-                type=["png", "jpg", "jpeg"],
-                accept_multiple_files=True,
-                key=f"batch_odds_{selected_ymd}_v{sync_ver}"
-            )
-            if batch_imgs and st.button(f"選択した {len(batch_imgs)} 枚の画像を一括読み取り・反映", use_container_width=True):
-                with st.spinner(f"Geminiが {len(batch_imgs)} 枚の画像から全レースの枠順・オッズを一括解析中..."):
-                    try:
-                        cnt_d, cnt_o, cnt_r = parse_draw_and_odds_from_images(batch_imgs, day_df, api_key)
-                        if cnt_d > 0 or cnt_o > 0:
-                            st.toast(f"全 {cnt_r} レース（枠順 {cnt_d}頭 / オッズ {cnt_o}頭分）を反映しました！", icon="✅")
-                            st.rerun()
-                        else:
-                            st.warning("枠順・オッズを読み取れませんでした。馬名と馬番/オッズが写っているスクショを選択してください。")
-                    except Exception as e:
-                        st.error(f"一括読み取りエラー（少し待ってから再実行してください）: {e}")
-
-    mode_tab1, mode_tab2 = st.tabs(["📋 2勝クラス以上（開催場別）", "🎯 WIN5 対象レース"])
-    rev_cond = {1: "良", 2: "稍", 3: "重", 4: "不"}
-
-    with mode_tab1:
-        selected_place = st.radio(
-            "🏟️ 競馬場",
-            places,
-            index=places.index(st.session_state["active_place"]),
-            horizontal=True
-        )
-        if selected_place != st.session_state["active_place"]:
-            st.session_state["active_place"] = selected_place
-            st.rerun()
-
-        place_races = day_df[day_df["place_name"] == selected_place]
-        active_b = shared_store["place_bias"].get(selected_place, "フラット（補正なし）")
-        bias_tag_card = f' <span class="badge-bias">{active_b.split("（")[0]}</span>' if active_b != "フラット（補正なし）" else ""
-
-        for rid, grp in place_races.groupby("race_id", sort=False):
-            r0 = grp.iloc[0]
-            grp_cnt = len(grp)
-            is_pre = int(r0["is_pre_draw"]) == 1
-            is_ocr_draw = int(r0.get("is_ocr_draw", 0)) == 1
-            has_odds = int(grp["has_custom_odds"].sum()) > 0
-            surf = "芝" if r0["is_turf"] == 1 else "ダ"
-            top_win = grp.sort_values("AI勝率", ascending=False).iloc[0]
-            top_plc = grp.sort_values("AI複勝率", ascending=False).iloc[0]
-            badge_cls = "badge-g" if "G" in r0["class_label"] else "badge-c"
-            pre_badge = '<span class="badge-pre">⏳枠順未定</span> ' if is_pre else ('<span class="badge-ocr-draw">📸枠順済</span> ' if is_ocr_draw else "")
-            odds_badge = '<span class="badge-odds-ok">💰オッズ済</span> ' if has_odds else ""
-            w_badge = render_waku_badge(top_win["bracket_num"], top_win["horse_num"], is_pre=is_pre, head_count=grp_cnt)
-            p_badge = render_waku_badge(top_plc["bracket_num"], top_plc["horse_num"], is_pre=is_pre, head_count=grp_cnt)
-
-            st.markdown(f"""
-            <div class="race-card">
-                <div class="race-title">
-                    <span class="{badge_cls}">{r0['class_label']}</span> {pre_badge}{odds_badge}{selected_place}{r0['race_num']}R {str(r0['race_name']).strip()}{bias_tag_card}
-                </div>
-                <div class="race-sub">{surf}{r0['distance']}m（{grp_cnt}頭）</div>
-                <div class="race-pick">
-                    <div class="pick-line"><span class="pick-label">🏆 勝率1位:</span>{w_badge}<span class="pick-horse">{top_win['horse_name']}</span><span class="pick-pct">({top_win['AI勝率']:.1f}%)</span></div>
-                    <div class="pick-line"><span class="pick-label">🛡️ 複勝軸:</span>{p_badge}<span class="pick-horse">{top_plc['horse_name']}</span><span class="pick-pct">({top_plc['AI複勝率']:.0f}%)</span></div>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
-
-            if st.button(f"👉 {selected_place}{r0['race_num']}R 詳細・買い目/オッズ", key=f"btn_{rid}", use_container_width=True):
-                st.session_state["selected_race_id"] = rid
-                st.rerun()
-
-    with mode_tab2:
-        win5_df = day_df[day_df["is_win5"] == 1].sort_values(["post_time", "place_code", "race_num"])
-        if len(win5_df) == 0:
-            st.info("WIN5対象レースが見つかりません。")
-        else:
-            w5_mode = st.radio(
-                "WIN5点数配分",
-                ["⚖️ バランス強弱 (目安24点)", "🎯 超厳選 (目安12点)"],
-                horizontal=True,
-                label_visibility="collapsed"
-            )
-            alloc_fn = (
-                (lambda p: 1 if p >= 28.0 else (2 if p >= 18.0 else 3))
-                if "バランス" in w5_mode
-                else (lambda p: 1 if p >= 24.0 else (2 if p >= 16.0 else 3))
-            )
-
-            any_w5_pre = (win5_df["is_pre_draw"] == 1).any()
-            total_tickets = 1
-            form_rows_html = []
-            for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
-                r0 = grp.iloc[0]
-                r_pre = int(r0["is_pre_draw"]) == 1
-                sorted_g = grp.sort_values("AI勝率", ascending=False).reset_index(drop=True)
-                top1_p = float(sorted_g.iloc[0]["AI勝率"])
-                pick_n = min(alloc_fn(top1_p), len(sorted_g))
-                total_tickets *= pick_n
-                picks = sorted_g.head(pick_n)
-                if r_pre:
-                    nums_str = " / ".join([str(x["horse_name"]).strip() for _, x in picks.iterrows()])
-                else:
-                    nums_str = " / ".join([f"{int(x['horse_num']):02d}" for _, x in picks.iterrows()])
-                form_rows_html.append(
-                    f'<div class="win5-row"><span><b>#{idx_w} {r0["place_name"]}{r0["race_num"]}R</b> ({pick_n}点)</span><span class="win5-nums">{nums_str}</span></div>'
-                )
-
-            if any_w5_pre:
-                st.info(f"⏳ 枠順未定レースが含まれています（現在の仮配分: 計{total_tickets}点）。全5レースの枠順確定後にWIN5推奨フォーメーションが表示されます。")
-            else:
-                st.markdown(f"""
-                <div class="bet-box">
-                    <div class="bet-box-title">🎯 WIN5 推奨フォーメーション（計 {total_tickets}点 / {total_tickets * 100:,}円）</div>
-                    {''.join(form_rows_html)}
-                </div>
-                """, unsafe_allow_html=True)
-
-            st.caption("※発走時刻順（各レースの勝率上位候補）")
-            for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
-                r0 = grp.iloc[0]
-                grp_cnt = len(grp)
-                is_pre = int(r0["is_pre_draw"]) == 1
-                is_ocr_draw = int(r0.get("is_ocr_draw", 0)) == 1
-                has_odds = int(grp["has_custom_odds"].sum()) > 0
-                surf = "芝" if r0["is_turf"] == 1 else "ダ"
-                top2 = grp.sort_values("AI勝率", ascending=False).head(2)
-                h1 = top2.iloc[0]
-                pre_badge = '<span class="badge-pre">⏳枠順未定</span> ' if is_pre else ('<span class="badge-ocr-draw">📸枠順済</span> ' if is_ocr_draw else "")
-                odds_badge = '<span class="badge-odds-ok">💰オッズ済</span> ' if has_odds else ""
-                w5_b = shared_store["place_bias"].get(r0["place_name"], "フラット（補正なし）")
-                w5_b_tag = f' <span class="badge-bias">{w5_b.split("（")[0]}</span>' if w5_b != "フラット（補正なし）" else ""
-                h1_badge = render_waku_badge(h1["bracket_num"], h1["horse_num"], is_pre=is_pre, head_count=grp_cnt)
-                if len(top2) > 1:
-                    h2 = top2.iloc[1]
-                    h2_badge = render_waku_badge(h2["bracket_num"], h2["horse_num"], is_pre=is_pre, head_count=grp_cnt)
-                    h2_str = f'<div class="pick-line"><span class="pick-label">🥈 勝率2位:</span>{h2_badge}<span class="pick-horse">{h2["horse_name"]}</span><span class="pick-pct">({h2["AI勝率"]:.1f}%)</span></div>'
-                else:
-                    h2_str = ""
-
-                st.markdown(f"""
-                <div class="race-card">
-                    <div class="race-title">
-                        <span class="badge-g">WIN5 #{idx_w}</span> {pre_badge}{odds_badge}{r0['place_name']}{r0['race_num']}R {str(r0['race_name']).strip()}{w5_b_tag}
-                    </div>
-                    <div class="race-sub">{surf}{r0['distance']}m ｜ 馬場:{rev_cond.get(safe_cond_code(r0['ground_cond']), '良')}</div>
-                    <div class="race-pick">
-                        <div class="pick-line"><span class="pick-label">🥇 勝率1位:</span>{h1_badge}<span class="pick-horse">{h1['horse_name']}</span><span class="pick-pct">({h1['AI勝率']:.1f}%)</span></div>
-                        {h2_str}
-                    </div>
-                </div>
-                """, unsafe_allow_html=True)
-
-                if st.button(f"👉 WIN5 #{idx_w}（{r0['place_name']}{r0['race_num']}R）詳細", key=f"wbtn_{rid}", use_container_width=True):
-                    st.session_state["selected_race_id"] = rid
-                    st.rerun()
+    merged_rev = pd.merge(all_hist, res_df, on=["race_id", "horse_id"], how="inner")
+    merged_rev.to_csv("review_results.csv", index=False, encoding="utf-8-sig")
+    print(f"5. 回顧用照合データ 'review_results.csv' を更新完了（確定済: {merged_rev['race_id'].nunique()}レース）")
