@@ -271,18 +271,15 @@ def calc_jra_bracket(horse_num, head_count):
     if n <= 8:
         return max(1, min(8, h))
     if n <= 16:
-        # 9〜16頭：後ろの枠から順に2頭ずつ割り当て（例:15頭なら1枠1頭、2〜8枠が2頭ずつ）
         single_brackets = 16 - n
         if h <= single_brackets:
             return h
         return single_brackets + (h - single_brackets + 1) // 2
     elif n == 17:
-        # 17頭：1〜7枠が2頭ずつ(1〜14番)、8枠が3頭(15〜17番)
         if h <= 14:
             return (h + 1) // 2
         return 8
     else:
-        # 18頭：1〜6枠が2頭ずつ(1〜12番)、7枠が3頭(13〜15番)、8枠が3頭(16〜18番)
         if h <= 12:
             return (h + 1) // 2
         elif h <= 15:
@@ -434,8 +431,6 @@ def apply_track_bias(d):
 def run_ai_prediction(df):
     d = df.copy()
     d["is_ocr_draw"] = 0
-
-    # レースごとの実際の出走頭数を取得（取消等でhead_countとズレるのを防止）
     d["actual_head_count"] = d.groupby("race_id")["horse_id"].transform("count")
 
     if len(shared_store["draw_dict"]) > 0:
@@ -454,7 +449,6 @@ def run_ai_prediction(df):
         d["is_ocr_draw"] = ((d["is_pre_draw"] == 1) & (race_ocr_ratio >= 0.5)).astype(int)
         d["is_pre_draw"] = np.where(race_ocr_ratio >= 0.5, 0, d["is_pre_draw"])
 
-    # 枠順確定済みの全レースについて、実際の出走頭数と馬番からJRA公式枠番を100%正確に再計算
     d["bracket_num"] = [
         4 if int(r.is_pre_draw) == 1 else calc_jra_bracket(r.horse_num, r.actual_head_count)
         for r in d.itertuples()
@@ -498,17 +492,13 @@ def run_ai_prediction(df):
         for _, r in d.iterrows()
     ]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
+
+    # 近3走指数の表示用列を作成（avg3_speedがNaNの場合はscore_speedを自動補完）
+    s_avg3 = pd.to_numeric(d.get("avg3_speed", np.nan), errors="coerce")
+    s_score = pd.to_numeric(d.get("score_speed", np.nan), errors="coerce")
+    d["disp_speed"] = s_avg3.fillna(s_score)
+
     return d
-    speed_candidates = ["avg3_speed", "speed_avg3", "avg3_speed_index", "speed_index_3", "prev_avg3_speed"]
-    found_col = next((c for c in speed_candidates if c in d.columns and d[c].notna().any()), None)
-    if found_col:
-        d["disp_speed"] = pd.to_numeric(d[found_col], errors="coerce")
-    else:
-        prev_cols = [c for c in ["prev1_speed", "prev2_speed", "prev3_speed"] if c in d.columns]
-        if prev_cols:
-            d["disp_speed"] = d[prev_cols].apply(pd.to_numeric, errors="coerce").mean(axis=1)
-        else:
-            d["disp_speed"] = np.nan
 
 def prepare_ocr_image(up_file, max_width=1200):
     """スマホ高解像度スクショをOCRに最適なサイズ・RGB形式へ軽量化"""
@@ -607,7 +597,6 @@ def parse_draw_and_odds_from_images(uploaded_files, target_races_df, api_key):
                     try:
                         u_int = int(float(raw_u))
                         if 1 <= u_int <= 18:
-                            # 画像の枠番表記に頼らず、出走頭数(h_cnt)と馬番(u_int)からJRA公式枠番を100%正確に算出
                             w_int = calc_jra_bracket(u_int, h_cnt)
                             shared_store["draw_dict"][key] = {"waku": w_int, "umaban": u_int}
                             matched_draw_cnt += 1
@@ -955,7 +944,7 @@ elif st.session_state["selected_race_id"] is not None:
     elif sort_mode == "期待値順":
         race_df = race_df.sort_values("期待値", ascending=False).reset_index(drop=True)
     else:
-        race_df = race_df.sort_values("avg3_speed", ascending=False).reset_index(drop=True)
+        race_df = race_df.sort_values("disp_speed", ascending=False, na_position="last").reset_index(drop=True)
 
     if only_filtered:
         race_df = race_df[race_df["horse_id"].astype(str).isin(buy_horse_ids)].reset_index(drop=True)
@@ -984,7 +973,7 @@ elif st.session_state["selected_race_id"] is not None:
         box_cls = "horse-row-box horse-row-buy" if is_buy else "horse-row-box"
         badge_str = get_badge(row)
         w_badge = render_waku_badge(row["bracket_num"], row["horse_num"], is_pre=is_pre, head_count=race_head_cnt)
-        spd_val = row["avg3_speed"] if pd.notna(row["avg3_speed"]) else 0.0
+        spd_val = row["disp_speed"] if pd.notna(row["disp_speed"]) else 0.0
 
         col_info, col_odds = st.columns([2.4, 1.0])
         with col_info:
@@ -1049,7 +1038,7 @@ elif st.session_state["selected_race_id"] is not None:
                         client = genai.Client(api_key=api_key)
                         full_race_df = df_pred[df_pred["race_id"] == rid].copy()
                         full_race_df["印"] = full_race_df.apply(get_badge, axis=1)
-                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "avg3_speed"]].to_string(index=False)
+                        tbl = full_race_df[["horse_num", "horse_name", "印", "AI勝率", "AI複勝率", "オッズ", "期待値", "disp_speed"]].to_string(index=False)
                         status_note = "※枠順確定前の仮予想データ" if is_pre else "※枠順確定済みデータ"
                         prompt = f"競馬データアナリストとして、以下のAI予測（{r0['place_name']}{r0['race_num']}R {r0['race_name']} / {surf_str}{r0['distance']}m 馬場:{cur_cond} バイアス:{cur_bias} / {status_note}）に基づき簡潔に回答してください。\n\n{tbl}\n\n質問: {q}"
                         res = generate_gemini_with_fallback(client, [prompt])
