@@ -395,6 +395,64 @@ cat_dtypes = artifacts["cat_dtypes"]
 # 全端末・全タブ共有＆永続化ストア（@st.cache_resource + JSONファイル保存）
 SHARED_STATE_FILE = "shared_app_state.json"
 
+def _to_nk_race_id(jra_rid: str) -> str:
+    s = str(jra_rid).strip()
+    return (s[0:4] + s[8:16]) if len(s) == 16 else s
+
+def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict) -> tuple[int, int]:
+    """選択中の開催日の全レース単勝オッズを軽量APIから安全に取得し shared_store['odds_dict'] を更新"""
+    import urllib.request
+    import random
+
+    rids = day_df["race_id"].astype(str).unique().tolist()
+    num_to_hid = {}
+    for r in day_df.itertuples():
+        try:
+            num_to_hid[(str(r.race_id), int(r.horse_num))] = str(r.horse_id).strip()
+        except Exception:
+            pass
+
+    updated_races = 0
+    updated_horses = 0
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+    for idx, rid in enumerate(rids):
+        if idx > 0:
+            time.sleep(random.uniform(2.0, 3.0))
+        nk_id = _to_nk_race_id(rid)
+        url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=init&output=json"
+        req = urllib.request.Request(url, headers={
+            "User-Agent": ua,
+            "Referer": f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                if resp.status != 200:
+                    break
+                data = json.loads(resp.read().decode("utf-8", errors="ignore"))
+        except Exception:
+            continue
+
+        raw_odds = data.get("data", {}).get("odds", {}).get("1", {})
+        if isinstance(raw_odds, dict) and raw_odds:
+            r_cnt = 0
+            for umaban_str, vals in raw_odds.items():
+                if umaban_str.isdigit() and isinstance(vals, list) and len(vals) > 0:
+                    try:
+                        val = float(vals[0])
+                        hid = num_to_hid.get((rid, int(umaban_str)))
+                        if val > 0 and hid:
+                            shared_store["odds_dict"][f"{rid}_{hid}"] = val
+                            r_cnt += 1
+                            updated_horses += 1
+                    except Exception:
+                        pass
+            if r_cnt > 0:
+                updated_races += 1
+
+    return updated_races, updated_horses
+
+
 @st.cache_resource
 def _get_shared_store_cached(mtime: float):
     return _build_shared_store()
