@@ -478,7 +478,9 @@ def _build_shared_store():
                 store["odds_dict"].update(saved.get("odds_dict", {}))
                 store["draw_dict"].update(saved.get("draw_dict", {}))
                 store["place_bias"].update(saved.get("place_bias", {}))
-                store["custom_win5"].update(saved.get("custom_win5", {}))
+                for k_w5, v_w5 in saved.get("custom_win5", {}).items():
+                    if v_w5:
+                        store["custom_win5"][k_w5] = v_w5
                 store["sync_version"] = int(saved.get("sync_version", 0))
                 for k, v in saved.get("place_conds", {}).items():
                     parts = k.split("||", 1)
@@ -1474,6 +1476,7 @@ else:
             with w5_btn1:
                 if st.button("✅ 選択したレースをWIN5に反映", use_container_width=True):
                     shared_store["custom_win5"][selected_ymd] = list(picked_rids)
+                    shared_store["sync_version"] = int(shared_store.get("sync_version", 0)) + 1
                     save_shared_store()
                     st.rerun()
             with w5_btn2:
