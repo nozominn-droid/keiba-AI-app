@@ -984,11 +984,22 @@ elif st.session_state["selected_race_id"] is not None:
     is_in_win5 = rid in w5_ids_ordered
     w5_idx = w5_ids_ordered.index(rid) if is_in_win5 else -1
 
+    from_win5_mode = bool(st.session_state.get("detail_from_win5")) and is_in_win5
+    if from_win5_mode:
+        nav_meta = w5_meta.reset_index(drop=True)
+        nav_badge = "🎯 WIN5"
+    else:
+        nav_meta = day_meta.sort_values(["place_code", "race_num"]).reset_index(drop=True)
+        nav_badge = "📋 全R"
+
+    nav_ids = nav_meta["race_id"].tolist()
+    nav_idx = nav_ids.index(rid) if rid in nav_ids else -1
+
     nav_d1, nav_d2 = st.columns([2.2, 1.0])
     with nav_d1:
-        back_label = "← WIN5一覧へ戻る" if (st.session_state.get("detail_from_win5") or is_in_win5) else "← ホーム（レース一覧）へ戻る"
+        back_label = "← WIN5一覧へ戻る" if from_win5_mode else "← ホーム（レース一覧）へ戻る"
         if st.button(back_label, use_container_width=True):
-            if st.session_state.get("detail_from_win5") or is_in_win5:
+            if from_win5_mode:
                 st.session_state["home_subtab"] = "🎯 WIN5 対象レース"
             st.session_state["selected_race_id"] = None
             st.rerun()
@@ -996,29 +1007,31 @@ elif st.session_state["selected_race_id"] is not None:
         if st.button("🔄 最新同期", use_container_width=True):
             st.rerun()
 
-    if is_in_win5 and len(w5_ids_ordered) > 1:
+    if nav_idx != -1 and len(nav_ids) > 1:
         w5_nav1, w5_nav2, w5_nav3 = st.columns([1.3, 1.0, 1.3])
         with w5_nav1:
-            if w5_idx > 0:
-                prev_r = w5_meta.iloc[w5_idx - 1]
-                if st.button(f"◀ #{w5_idx} {prev_r['place_name']}{prev_r['race_num']}R", key="w5_top_prev", use_container_width=True):
+            if nav_idx > 0:
+                prev_r = nav_meta.iloc[nav_idx - 1]
+                prev_lbl = f"◀ #{nav_idx} {prev_r['place_name']}{prev_r['race_num']}R" if from_win5_mode else f"◀ {prev_r['place_name']}{prev_r['race_num']}R"
+                if st.button(prev_lbl, key="race_top_prev", use_container_width=True):
                     st.session_state["selected_race_id"] = prev_r["race_id"]
                     st.rerun()
             else:
-                st.button("◀ 最初のレース", key="w5_top_prev_dis", disabled=True, use_container_width=True)
+                st.button("◀ 最初のレース", key="race_top_prev_dis", disabled=True, use_container_width=True)
         with w5_nav2:
             st.markdown(
-                f"<div style='text-align:center; font-weight:bold; padding-top:6px; font-size:0.9rem;'>🎯 WIN5 #{w5_idx + 1}/{len(w5_ids_ordered)}</div>",
+                f"<div style='text-align:center; font-weight:bold; padding-top:6px; font-size:0.88rem;'>{nav_badge} {nav_idx + 1}/{len(nav_ids)}</div>",
                 unsafe_allow_html=True
             )
         with w5_nav3:
-            if w5_idx < len(w5_ids_ordered) - 1:
-                next_r = w5_meta.iloc[w5_idx + 1]
-                if st.button(f"#{w5_idx + 2} {next_r['place_name']}{next_r['race_num']}R ▶", key="w5_top_next", use_container_width=True):
+            if nav_idx < len(nav_ids) - 1:
+                next_r = nav_meta.iloc[nav_idx + 1]
+                next_lbl = f"#{nav_idx + 2} {next_r['place_name']}{next_r['race_num']}R ▶" if from_win5_mode else f"{next_r['place_name']}{next_r['race_num']}R ▶"
+                if st.button(next_lbl, key="race_top_next", use_container_width=True):
                     st.session_state["selected_race_id"] = next_r["race_id"]
                     st.rerun()
             else:
-                st.button("最後のレース ▶", key="w5_top_next_dis", disabled=True, use_container_width=True)
+                st.button("最後のレース ▶", key="race_top_next_dis", disabled=True, use_container_width=True)
 
     race_head_cnt = len(race_df)
     is_pre = int(r0["is_pre_draw"]) == 1
@@ -1222,24 +1235,26 @@ elif st.session_state["selected_race_id"] is not None:
                     except Exception as e:
                         st.error(f"AI分析エラー: {e}")
 
-    if is_in_win5 and len(w5_ids_ordered) > 1:
+    if nav_idx != -1 and len(nav_ids) > 1:
         b_nav1, b_nav2 = st.columns(2)
         with b_nav1:
-            if w5_idx > 0:
-                prev_r = w5_meta.iloc[w5_idx - 1]
-                if st.button(f"◀ 前のWIN5 (#{w5_idx} {prev_r['place_name']}{prev_r['race_num']}R)", key="w5_btm_prev", use_container_width=True):
+            if nav_idx > 0:
+                prev_r = nav_meta.iloc[nav_idx - 1]
+                b_prev_lbl = f"◀ 前のWIN5 (#{nav_idx} {prev_r['place_name']}{prev_r['race_num']}R)" if from_win5_mode else f"◀ 前のレース ({prev_r['place_name']}{prev_r['race_num']}R)"
+                if st.button(b_prev_lbl, key="race_btm_prev", use_container_width=True):
                     st.session_state["selected_race_id"] = prev_r["race_id"]
                     st.rerun()
         with b_nav2:
-            if w5_idx < len(w5_ids_ordered) - 1:
-                next_r = w5_meta.iloc[w5_idx + 1]
-                if st.button(f"次のWIN5 (#{w5_idx + 2} {next_r['place_name']}{next_r['race_num']}R) ▶", key="w5_btm_next", use_container_width=True):
+            if nav_idx < len(nav_ids) - 1:
+                next_r = nav_meta.iloc[nav_idx + 1]
+                b_next_lbl = f"次のWIN5 (#{nav_idx + 2} {next_r['place_name']}{next_r['race_num']}R) ▶" if from_win5_mode else f"次のレース ({next_r['place_name']}{next_r['race_num']}R) ▶"
+                if st.button(b_next_lbl, key="race_btm_next", use_container_width=True):
                     st.session_state["selected_race_id"] = next_r["race_id"]
                     st.rerun()
 
-    bottom_back_label = "← WIN5一覧へ戻る" if (st.session_state.get("detail_from_win5") or is_in_win5) else "← 一覧へ戻る"
+    bottom_back_label = "← WIN5一覧へ戻る" if from_win5_mode else "← 一覧へ戻る"
     if st.button(bottom_back_label, key="bottom_back", use_container_width=True):
-        if st.session_state.get("detail_from_win5") or is_in_win5:
+        if from_win5_mode:
             st.session_state["home_subtab"] = "🎯 WIN5 対象レース"
         st.session_state["selected_race_id"] = None
         st.rerun()
