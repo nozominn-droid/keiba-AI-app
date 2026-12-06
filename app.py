@@ -1294,6 +1294,26 @@ else:
         save_shared_store()
         st.rerun()
 
+    now_ts = time.time()
+    last_fetch_ts = float(shared_store.get("last_nk_fetch_ts", 0.0))
+    cooldown_rem = int(300 - (now_ts - last_fetch_ts))
+    can_fetch_nk = cooldown_rem <= 0
+    fetch_btn_label = (
+        f"🌐 最新オッズ取得 ({selected_ymd} 全レース)"
+        if can_fetch_nk
+        else f"⏳ 最新オッズ取得 (あと {cooldown_rem // 60}分{cooldown_rem % 60:02d}秒)"
+    )
+    if st.button(fetch_btn_label, disabled=not can_fetch_nk, use_container_width=True):
+        with st.spinner(f"{selected_ymd} の全レース最新単勝オッズを取得中（約30秒）..."):
+            r_cnt, h_cnt = fetch_day_live_odds_safe(day_df, shared_store)
+            shared_store["last_nk_fetch_ts"] = time.time()
+            save_shared_store()
+        if h_cnt > 0:
+            st.toast(f"✅ {r_cnt}レース（{h_cnt}頭）の最新オッズを反映しました！")
+        else:
+            st.warning("⚠️ オッズを取得できませんでした（発売前または通信制限）。")
+        st.rerun()
+
     entered_odds_cnt = len(shared_store["odds_dict"])
     entered_draw_cnt = len(shared_store["draw_dict"])
     total_entered = entered_odds_cnt + entered_draw_cnt
