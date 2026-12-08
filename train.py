@@ -1,6 +1,7 @@
 import pandas as pd
 import numpy as np
 import lightgbm as lgb
+from sklearn.isotonic import IsotonicRegression
 import joblib
 import warnings
 warnings.filterwarnings("ignore")
@@ -28,18 +29,17 @@ def get_straight_length(row):
     return turf_straight.get(p, 350.0)
 
 def calc_class_tier(row):
-    """JRA競走条件コード・グレードコードから明確なクラス序列（1〜8）を数値化"""
     g = str(row.get("grade_code", "")).strip()
-    if g == "A": return 8.0  # G1
-    if g == "B": return 7.5  # G2
-    if g == "C": return 7.0  # G3
-    if g == "D": return 6.5  # 重賞(格付なし)
+    if g == "A": return 8.0
+    if g == "B": return 7.5
+    if g == "C": return 7.0
+    if g == "D": return 6.5
     c = str(row.get("class_code", "")).strip()
-    if c == "999": return 6.0  # OP / Listed
-    if c == "016": return 5.0  # 3勝クラス
-    if c == "010": return 4.0  # 2勝クラス
-    if c == "005": return 3.0  # 1勝クラス
-    if c in ["001", "002", "003", "004"]: return 2.0  # 未勝利・新馬
+    if c == "999": return 6.0
+    if c == "016": return 5.0
+    if c == "010": return 4.0
+    if c == "005": return 3.0
+    if c in ["001", "002", "003", "004"]: return 2.0
     return 3.0
 
 def build_features(data, ref_stats=None):
@@ -47,14 +47,12 @@ def build_features(data, ref_stats=None):
     d["date_str"] = d["year"].astype(str) + d["month_day"].astype(str).str.zfill(4)
     d["race_date"] = pd.to_datetime(d["date_str"], format="%Y%m%d", errors="coerce")
 
-    # ① 京都競馬場改修（2023/04/22以降）の分離
     d["place_effective"] = np.where(
         (d["place_code"] == "08") & (d["race_date"] >= pd.Timestamp("2023-04-22")),
         "08_new",
         d["place_code"]
     )
 
-    # ② コース物理特性（右左回り・小回り度・急坂度・直線距離）
     d["is_turf"] = (d["track_code"].astype(int) < 23).astype(int)
     d["is_left"] = d["place_code"].isin(["04", "05", "07"]).astype(int)
     small_places = d["place_code"].isin(["01", "02", "03", "10"])
@@ -95,6 +93,7 @@ def build_features(data, ref_stats=None):
     d["dist_cat"] = pd.cut(d["distance"], bins=[0, 1399, 1799, 2199, 9999], labels=[0, 1, 2, 3]).astype(int)
     d["is_graded"] = d["grade_code"].astype(str).str.strip().isin(["A", "B", "C", "D"]).astype(int)
     d["class_tier"] = d.apply(calc_class_tier, axis=1)
+    d["age_capped"] = pd.to_numeric(d["age"], errors="coerce").fillna(4).clip(upper=5)
 
     if ref_stats is None:
         cond_mean_map = d.groupby(["place_effective", "is_turf", "distance"])["finish_sec"].mean().to_dict()
@@ -113,6 +112,7 @@ def build_features(data, ref_stats=None):
     f3 = pd.to_numeric(d.get("front_3f", np.nan), errors="coerce")
     l3_race = pd.to_numeric(d.get("race_last_3f", np.nan), errors="coerce")
     d["race_pace_diff"] = f3 - l3_race
+    d["pci"] = np.where((f3 > 0) & (l3_race > 0), (l3_race / f3) * 50.0, 50.0)
 
     if "rank" in d.columns and d["rank"].notna().any():
         valid_res = d["rank"].notna()
@@ -134,18 +134,55 @@ def build_features(data, ref_stats=None):
             (1.0 - d["last_3f_rank_pct"].fillna(0.5)) * 100.0 + (d["is_top3"] * 20.0),
             np.nan
         )
-    else:
-        d["pace_disadv_score"] = np.nan
-        d["last_3f_rank"] = np.nan
-        d["last_3f_rank_pct"] = np.nan
-        d["unlucky_gap"] = np.nan
-        d["is_top3"] = np.nan
-        d["is_win"] = np.nan
-        d["is_board"] = np.nan
-        d["is_big_loss"] = np.nan
-        d["kire_perf"] = np.nan
 
-    # トラックバイアス（空データ・少量データでもKeyErrorにならない安全計算）
+        slow_back_bonus = np.where(
+            valid_res & (d["pci"] >= 54.0) & (d["pos_ratio"] >= 0.65) & (d["last_3f_rank"] <= 2),
+            0.25, 0.0
+        )
+        fast_front_bonus = np.where(
+            valid_res & (d["pci"] <= 47.0) & (d["pos_ratio"] <= 0.25) & (d["rank"] <= 5),
+            0.20, 0.0
+        )
+        winner_l3f = d[valid_res & (d["rank"] == 1)].set_index("race_id")["last_3f"].to_dict()
+        d["winner_l3f"] = d["race_id"].map(winner_l3f)
+        blocked_bonus = np.where(
+            valid_res & (d["rank"] >= 2) & (d["time_diff"] <= 0.4) & ((d["winner_l3f"] - d["last_3f"]) >= 0.4),
+            0.15, 0.0
+        )
+        total_bonus = np.maximum.reduce([slow_back_bonus, fast_front_bonus, blocked_bonus])
+        d["adj_time_diff"] = np.where(
+            ~valid_res,
+            np.nan,
+            np.where(d["rank"] == 1, 0.0, (d["time_diff"] - total_bonus).clip(lower=-0.05, upper=2.5))
+        )
+
+        vr = d[valid_res & (d["rank"] >= 1)].copy().sort_values(["horse_id", "race_date", "race_id"])
+        hg_vr = vr.groupby("horse_id")
+        vr["cum_runs"] = hg_vr.cumcount() + 1
+        vr["cum_fuku"] = hg_vr["is_top3"].cumsum()
+        race_member_lvl = vr.groupby("race_id").apply(
+            lambda g: (g["cum_fuku"].sum() / g["cum_runs"].sum()) if g["cum_runs"].sum() > 0 else 0.22
+        ).to_dict()
+        vr["race_true_level"] = vr["race_id"].map(race_member_lvl).fillna(0.22)
+        vr["next_fuku"] = hg_vr["is_top3"].shift(-1)
+        r_sorted = vr.sort_values(["race_id", "rank"])
+        _nf_s = r_sorted.groupby("race_id")["next_fuku"].shift(1)
+        _nf_c = _nf_s.notna().groupby(r_sorted["race_id"]).cumsum()
+        _nf_sum = _nf_s.fillna(0.0).groupby(r_sorted["race_id"]).cumsum()
+        r_sorted["beaten_next_fuku"] = np.where(_nf_c > 0, _nf_sum / _nf_c, np.nan)
+        lvl_map = r_sorted.set_index(["race_id", "horse_id"])[["beaten_next_fuku", "race_true_level"]]
+        d = d.set_index(["race_id", "horse_id"])
+        for col in ["beaten_next_fuku", "race_true_level"]:
+            if col in d.columns:
+                d.drop(columns=[col], inplace=True)
+        d = d.join(lvl_map, how="left").reset_index()
+    else:
+        for col in ["pace_disadv_score", "last_3f_rank", "last_3f_rank_pct", "unlucky_gap",
+                    "is_top3", "is_win", "is_board", "is_big_loss", "kire_perf",
+                    "adj_time_diff", "beaten_next_fuku", "race_true_level"]:
+            d[col] = np.nan
+
+    # トラックバイアス
     d["is_front_pos"] = (d["pos_ratio"].fillna(0.5) <= 0.28).astype(int)
     d = d.sort_values(["place_code", "is_turf", "race_date", "race_id"]).reset_index(drop=True)
     valid_front = d[d["is_top3"].notna() & (d["is_front_pos"] == 1)]
@@ -156,9 +193,8 @@ def build_features(data, ref_stats=None):
             .reset_index(name="d_front_rate")
             .sort_values(["place_code", "is_turf", "race_date"])
         )
-        daily_bias["bias_front_top3"] = daily_bias.groupby(["place_code", "is_turf"])["d_front_rate"].transform(
-            lambda s: s.shift(1).rolling(4, min_periods=1).mean()
-        )
+        _db_s = daily_bias.groupby(["place_code", "is_turf"])["d_front_rate"].shift(1)
+        daily_bias["bias_front_top3"] = _db_s.groupby([daily_bias["place_code"], daily_bias["is_turf"]]).rolling(4, min_periods=1).mean().reset_index(level=[0, 1], drop=True)
         d = pd.merge(
             d,
             daily_bias[["place_code", "is_turf", "race_date", "bias_front_top3"]],
@@ -176,18 +212,20 @@ def build_features(data, ref_stats=None):
     g = d.groupby("horse_id")
 
     d["days_since_last"] = (d["race_date"] - g["race_date"].shift(1)).dt.days.fillna(60)
+    is_fresh = (d["days_since_last"] >= 60).astype(int)
+    d["layoff_spell"] = is_fresh.groupby(d["horse_id"]).cumsum()
+    d["run_since_layoff"] = d.groupby(["horse_id", "layoff_spell"]).cumcount() + 1
+
     d["impost_diff"] = d["impost"] - g["impost"].shift(1).fillna(d["impost"])
     d["dist_diff"] = d["distance"] - g["distance"].shift(1).fillna(d["distance"])
-    d["jockey_change"] = (d["jockey_id"] != g["jockey_id"].shift(1)).astype(int)
 
-    # クラス壁・昇級判定
     d["prev1_class_tier"] = g["class_tier"].shift(1).fillna(d["class_tier"])
     d["class_diff"] = d["class_tier"] - d["prev1_class_tier"]
     d["is_class_up"] = (d["class_diff"] >= 0.5).astype(int)
-    d["max_past_class"] = g["class_tier"].transform(lambda s: s.shift(1).expanding().max()).fillna(d["class_tier"])
+    _cls_s = g["class_tier"].shift(1)
+    d["max_past_class"] = _cls_s.groupby(d["horse_id"]).cummax().fillna(d["class_tier"])
     d["class_proven_gap"] = d["max_past_class"] - d["class_tier"]
 
-    # 異種馬場（芝⇄ダート替わり）判定
     d["prev1_is_turf"] = g["is_turf"].shift(1).fillna(d["is_turf"])
     d["surface_change"] = (d["is_turf"] != d["prev1_is_turf"]).astype(int)
 
@@ -195,56 +233,81 @@ def build_features(data, ref_stats=None):
         d[f"prev{i}_rank"] = g["rank"].shift(i) if "rank" in d.columns else np.nan
         d[f"prev{i}_speed"] = g["speed_index"].shift(i)
         d[f"prev{i}_time_diff"] = g["time_diff"].shift(i)
+        d[f"prev{i}_adj_td"] = g["adj_time_diff"].shift(i)
         d[f"prev{i}_last_3f"] = g["last_3f"].shift(i) if "last_3f" in d.columns else np.nan
         d[f"prev{i}_last_3f_rank"] = g["last_3f_rank"].shift(i)
         d[f"prev{i}_pos_ratio"] = g["pos_ratio"].shift(i)
         d[f"prev{i}_pace_disadv"] = g["pace_disadv_score"].shift(i)
         d[f"prev{i}_unlucky"] = g["unlucky_gap"].shift(i)
         d[f"prev{i}_big_loss"] = g["is_big_loss"].shift(i)
+        d[f"prev{i}_true_lvl"] = g["race_true_level"].shift(i)
+        d[f"prev{i}_beaten_fuku"] = g["beaten_next_fuku"].shift(i)
 
     d["avg3_rank"] = d[["prev1_rank", "prev2_rank", "prev3_rank"]].mean(axis=1)
     d["best3_rank"] = d[["prev1_rank", "prev2_rank", "prev3_rank"]].min(axis=1)
     d["avg2_rank"] = d[["prev1_rank", "prev2_rank"]].mean(axis=1)
     d["avg3_speed"] = d[["prev1_speed", "prev2_speed", "prev3_speed"]].mean(axis=1)
     d["max3_speed"] = d[["prev1_speed", "prev2_speed", "prev3_speed"]].max(axis=1)
+    _spd_s = g["speed_index"].shift(1)
+    d["peak5_speed"] = _spd_s.groupby(d["horse_id"]).rolling(5, min_periods=1).max().reset_index(level=0, drop=True)
+
+    clean_spd = pd.Series(np.where(d["time_diff"].fillna(0) < 1.5, d["speed_index"], np.nan), index=d.index)
+    _cs_s = clean_spd.groupby(d["horse_id"]).shift(1)
+    _cs_c = _cs_s.notna().groupby(d["horse_id"]).cumsum()
+    _cs_sum = _cs_s.fillna(0.0).groupby(d["horse_id"]).cumsum()
+    d["clean_avg_speed"] = np.where(_cs_c > 0, _cs_sum / _cs_c, np.nan)
+
     d["avg3_time_diff"] = d[["prev1_time_diff", "prev2_time_diff", "prev3_time_diff"]].mean(axis=1)
     d["min3_time_diff"] = d[["prev1_time_diff", "prev2_time_diff", "prev3_time_diff"]].min(axis=1)
+    d["avg3_adj_td"] = d[["prev1_adj_td", "prev2_adj_td", "prev3_adj_td"]].mean(axis=1)
+    d["min3_adj_td"] = d[["prev1_adj_td", "prev2_adj_td", "prev3_adj_td"]].min(axis=1)
+    d["avg3_true_lvl"] = d[["prev1_true_lvl", "prev2_true_lvl", "prev3_true_lvl"]].mean(axis=1)
+    d["avg3_beaten_fuku"] = d[["prev1_beaten_fuku", "prev2_beaten_fuku", "prev3_beaten_fuku"]].mean(axis=1).fillna(0.22)
+
     d["avg3_last3f_rank"] = d[["prev1_last_3f_rank", "prev2_last_3f_rank", "prev3_last_3f_rank"]].mean(axis=1)
     d["avg3_pos_ratio"] = d[["prev1_pos_ratio", "prev2_pos_ratio", "prev3_pos_ratio"]].mean(axis=1)
     d["avg3_pace_disadv"] = d[["prev1_pace_disadv", "prev2_pace_disadv", "prev3_pace_disadv"]].mean(axis=1)
     d["avg3_unlucky"] = d[["prev1_unlucky", "prev2_unlucky", "prev3_unlucky"]].mean(axis=1)
 
-    # 近走の安定度・大敗ペナルティ・キャリア勝率/複勝率
     d["recent3_big_loss_cnt"] = d[["prev1_big_loss", "prev2_big_loss", "prev3_big_loss"]].sum(axis=1)
     d["career_races"] = g.cumcount()
-    d["career_win_rate"] = g["is_win"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.08)
-    d["career_top3_rate"] = g["is_top3"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.22)
-    d["career_board_rate"] = g["is_board"].transform(lambda s: s.shift(1).expanding().mean()).fillna(0.35)
 
-    # 同馬場（芝/ダート別）での実績
-    d["horse_surf_speed"] = d.groupby(["horse_id", "is_turf"])["speed_index"].transform(lambda s: s.shift(1).expanding().mean())
-    d["horse_surf_top3"] = d.groupby(["horse_id", "is_turf"])["is_top3"].transform(lambda s: s.shift(1).expanding().mean())
+    def _fast_exp_mean(ser, keys):
+        _s = ser.groupby(keys).shift(1)
+        _c = _s.notna().groupby(keys).cumsum()
+        _sm = _s.fillna(0.0).groupby(keys).cumsum()
+        return np.where(_c > 0, _sm / _c, np.nan)
 
-    d["horse_kire_score"] = g["kire_perf"].transform(lambda s: s.shift(1).expanding().mean()).fillna(50.0)
+    d["horse_surf_speed"] = _fast_exp_mean(d["speed_index"], [d["horse_id"], d["is_turf"]])
+    d["horse_surf_top3"] = _fast_exp_mean(d["is_top3"], [d["horse_id"], d["is_turf"]])
+    d["horse_kire_score"] = pd.Series(_fast_exp_mean(d["kire_perf"], d["horse_id"]), index=d.index).fillna(50.0)
 
     race_level_map = d.groupby("race_id")["avg3_speed"].mean()
     d["curr_race_level"] = d["race_id"].map(race_level_map)
     d["prev1_race_level"] = g["curr_race_level"].shift(1)
 
-    d["horse_turn_speed"] = d.groupby(["horse_id", "is_turf", "is_left"])["speed_index"].transform(lambda s: s.shift(1).expanding().mean())
-    d["horse_slope_speed"] = d.groupby(["horse_id", "is_turf", "slope_level"])["speed_index"].transform(lambda s: s.shift(1).expanding().mean())
-    d["horse_dist_top3"] = d.groupby(["horse_id", "is_turf", "dist_cat"])["is_top3"].transform(lambda s: s.shift(1).expanding().mean())
-    d["horse_place_top3"] = d.groupby(["horse_id", "is_turf", "place_code"])["is_top3"].transform(lambda s: s.shift(1).expanding().mean())
+    d["horse_turn_speed"] = _fast_exp_mean(d["speed_index"], [d["horse_id"], d["is_turf"], d["is_left"]])
+    d["horse_slope_speed"] = _fast_exp_mean(d["speed_index"], [d["horse_id"], d["is_turf"], d["slope_level"]])
+    d["horse_dist_top3"] = _fast_exp_mean(d["is_top3"], [d["horse_id"], d["is_turf"], d["dist_cat"]])
+    d["horse_place_top3"] = _fast_exp_mean(d["is_top3"], [d["horse_id"], d["is_turf"], d["place_code"]])
 
-    # レース全体のペース予測（先行馬割合）
     d["is_horse_front"] = (d["avg3_pos_ratio"].fillna(0.5) <= 0.28).astype(int)
+    d["is_dist_down"] = (d["dist_diff"] < 0).astype(int)
     rg = d.groupby("race_id")
     d["race_front_runners"] = rg["is_horse_front"].transform("sum")
     d["race_front_ratio"] = d["race_front_runners"] / d["head_count"].clip(lower=1)
+    d["race_dist_down_ratio"] = rg["is_dist_down"].transform("mean")
 
     slow_prob = (0.35 - d["race_front_ratio"]).clip(lower=0.0, upper=0.35) / 0.35
     d["pace_fit_slow_kire"] = slow_prob * d["horse_kire_score"]
     d["pace_fit_slow_front"] = slow_prob * (1.0 - d["avg3_pos_ratio"].fillna(0.5)) * 100.0
+
+    is_senchoku = (d["place_code"] == "04") & (d["is_turf"] == 1) & (d["distance"] == 1000)
+    d["senchoku_outer_score"] = np.where(
+        is_senchoku,
+        d["bracket_num"] * 1.2 - np.where((d["kaisai_day"].between(3, 4)) & (d["bracket_num"] >= 7), 1.5, 0.0),
+        0.0
+    )
 
     if ref_stats is None:
         sire_cond_stats = d[d["is_top3"].notna()].groupby(["sire_id", "is_turf", "slope_level", "is_heavy"])["is_top3"].mean().to_dict()
@@ -256,25 +319,48 @@ def build_features(data, ref_stats=None):
     d["sire_cond_rate"] = d.set_index(["sire_id", "is_turf", "slope_level", "is_heavy"]).index.map(sire_cond_stats).fillna(0.22)
     d["sire_dist_rate"] = d.set_index(["sire_id", "is_turf", "dist_cat"]).index.map(sire_dist_stats).fillna(0.22)
 
+    # ★ Ver.4.3: 馬自身の条件適性（経験回数に応じて血統より馬自身を優先するハイブリッド適性）
+    def _fast_exp_cnt_sum(ser, keys):
+        _s = ser.groupby(keys).shift(1)
+        _c = _s.notna().groupby(keys).cumsum()
+        _sm = _s.fillna(0.0).groupby(keys).cumsum()
+        return _c, _sm
+
+    n_cond, sum_cond = _fast_exp_cnt_sum(d["is_top3"], [d["horse_id"], d["is_turf"], d["slope_level"], d["is_heavy"]])
+    d["horse_hybrid_cond"] = (sum_cond + 2.0 * d["sire_cond_rate"]) / (n_cond + 2.0)
+
+    n_dist, sum_dist = _fast_exp_cnt_sum(d["is_top3"], [d["horse_id"], d["is_turf"], d["dist_cat"]])
+    d["horse_hybrid_dist"] = (sum_dist + 2.0 * d["sire_dist_rate"]) / (n_dist + 2.0)
+
+    n_plc, sum_plc = _fast_exp_cnt_sum(d["is_top3"], [d["horse_id"], d["is_turf"], d["place_code"]])
+    d["horse_hybrid_place"] = (sum_plc + 2.0 * d["sire_cond_rate"]) / (n_plc + 2.0)
+
     rg = d.groupby("race_id")
     d["rel_avg3_speed"] = d["avg3_speed"] - rg["avg3_speed"].transform("mean")
     d["rel_max3_speed"] = d["max3_speed"] - rg["max3_speed"].transform("mean")
+    d["rel_peak5_speed"] = d["peak5_speed"] - rg["peak5_speed"].transform("mean")
     d["rel_surf_speed"] = d["horse_surf_speed"] - rg["horse_surf_speed"].transform("mean")
+    d["rel_clean_spd"] = d["clean_avg_speed"] - rg["clean_avg_speed"].transform("mean")
+    d["rel_adj_td"] = d["avg3_adj_td"] - rg["avg3_adj_td"].transform("mean")
+    d["rel_best_adj_td"] = d["min3_adj_td"] - rg["min3_adj_td"].transform("mean")
+    d["rel_true_lvl"] = d["avg3_true_lvl"] - rg["avg3_true_lvl"].transform("mean")
     d["rel_impost"] = d["impost"] - rg["impost"].transform("mean")
     d["rel_sire_cond"] = d["sire_cond_rate"] - rg["sire_cond_rate"].transform("mean")
-    d["rel_top3_rate"] = d["career_top3_rate"] - rg["career_top3_rate"].transform("mean")
+    d["rel_hybrid_cond"] = d["horse_hybrid_cond"] - rg["horse_hybrid_cond"].transform("mean")
+    d["rel_hybrid_dist"] = d["horse_hybrid_dist"] - rg["horse_hybrid_dist"].transform("mean")
+    d["rel_hybrid_place"] = d["horse_hybrid_place"] - rg["horse_hybrid_place"].transform("mean")
 
     # 6大要素の個別スコア（回顧タブ分析用）
     kire_rank_factor = (10.0 - d["avg3_last3f_rank"].fillna(6.0)).clip(lower=0)
     d["score_speed"] = d["horse_surf_speed"].fillna(d["avg3_speed"]).fillna(45) + (d["straight_length"] / 100.0) * kire_rank_factor * 0.4
-    d["score_course"] = d["horse_turn_speed"].fillna(d["score_speed"]) * 0.4 + d["horse_slope_speed"].fillna(d["score_speed"]) * 0.4 + d["horse_dist_top3"].fillna(0.2) * 50.0
+    d["score_course"] = d["horse_hybrid_cond"] * 50.0 + d["horse_hybrid_dist"] * 50.0 + d["horse_hybrid_place"] * 40.0 + d["senchoku_outer_score"] * 2.0
     d["score_pace"] = (
         d["pace_fit_slow_kire"] * 0.4
         + d["pace_fit_slow_front"] * 0.3
         + d["avg3_pace_disadv"].fillna(0) * 80.0
         + d["avg3_unlucky"].fillna(0) * 2.5
     )
-    d["score_level"] = d["prev1_race_level"].fillna(45) - d["prev1_time_diff"].fillna(1.0) * 10.0 - d["is_class_up"] * 3.0
+    d["score_level"] = d["prev1_race_level"].fillna(45) - d["prev1_adj_td"].fillna(1.0) * 10.0 + (d["avg3_true_lvl"].fillna(0.22) - 0.22) * 40.0 - d["is_class_up"] * 3.0
     d["score_blood"] = (d["sire_cond_rate"] + d["sire_dist_rate"]) * 50.0
 
     stats_out = {
@@ -283,43 +369,6 @@ def build_features(data, ref_stats=None):
         "sire_dist_stats": sire_dist_stats
     }
     return d, stats_out
-
-def eval_model_metrics(df_val, m_win, m_place, cols, label_name):
-    v = df_val.copy()
-    p_win = m_win.predict_proba(v[cols])[:, 1]
-    p_plc = m_place.predict_proba(v[cols])[:, 1]
-
-    eps = 1e-15
-    p_clip = np.clip(p_win, eps, 1 - eps)
-    logloss = -np.mean(v["target_win"] * np.log(p_clip) + (1 - v["target_win"]) * np.log(1 - p_clip))
-
-    v["raw_win"] = p_win
-    v["raw_place"] = p_plc
-    v["ai_win_rate"] = v["raw_win"] / v.groupby("race_id")["raw_win"].transform("sum") * 100.0
-    v["ai_place_rate"] = v["raw_place"] / v.groupby("race_id")["raw_place"].transform("sum") * 300.0
-    v["ev"] = (v["ai_win_rate"] / 100.0) * v["odds"]
-
-    top_win = v.loc[v.groupby("race_id")["ai_win_rate"].idxmax()]
-    win_hit = top_win["target_win"].mean() * 100.0
-    win_roi = (top_win[top_win["target_win"] == 1]["odds"].sum() / len(top_win)) * 100.0
-    top_plc = v.loc[v.groupby("race_id")["ai_place_rate"].idxmax()]
-    plc_hit = top_plc["target_place"].mean() * 100.0
-
-    graded_top = top_win[top_win["is_graded"] == 1]
-    g_roi = (graded_top[graded_top["target_win"] == 1]["odds"].sum() / max(len(graded_top), 1)) * 100.0
-
-    ev_plus = v[v["ev"] >= 1.0]
-    ev_roi = (ev_plus[ev_plus["target_win"] == 1]["odds"].sum() / max(len(ev_plus), 1)) * 100.0
-
-    return {
-        "学習範囲": label_name,
-        "LogLoss(低い程良)": round(logloss, 5),
-        "1位勝率": f"{win_hit:.1f}%",
-        "1位単回収": f"{win_roi:.1f}%",
-        "重賞単回収": f"{g_roi:.1f}%",
-        "期待値1.0+回収": f"{ev_roi:.1f}%",
-        "複勝軸3着内": f"{plc_hit:.1f}%"
-    }
 
 if __name__ == "__main__":
     print("1. 生データ (raw_data.csv) を読み込み中...")
@@ -332,50 +381,50 @@ if __name__ == "__main__":
         }
     )
 
-    print("2. Ver.3.1（クラス壁・同馬場適性・近走安定度精査 ＋ ID過学習抑制）特徴量を生成中...")
+    print("2. Ver.4.3（馬自身能力強化・通算複勝率除外・馬齢キャップ）特徴量を生成中...")
     df_feat, ref_stats = build_features(df)
     df_feat = df_feat[df_feat["rank"].notna() & (df_feat["rank"] >= 1)].copy()
 
-    cat_cols = ["place_effective", "course_kubun", "sex_code", "grade_code", "class_code", "weight_type", "jockey_id", "trainer_id", "sire_id", "bms_id"]
+    cat_cols = ["place_effective", "course_kubun", "sex_code", "grade_code", "class_code", "weight_type", "sire_id", "bms_id"]
     for c in cat_cols:
         df_feat[c] = df_feat[c].fillna("unknown").astype("category")
 
-    feature_cols_v3 = [
+    feature_cols_v43 = [
         "place_effective", "kaisai_day", "course_kubun", "distance", "is_turf", "ground_cond", "is_heavy",
-        "is_left", "is_small_turn", "slope_level", "dist_cat",
+        "is_left", "is_small_turn", "slope_level", "straight_length", "dist_cat",
         "grade_code", "class_code", "class_tier", "weight_type", "head_count",
-        "bracket_num", "horse_num", "sex_code", "age", "impost", "jockey_id", "trainer_id", "jockey_change",
+        "bracket_num", "horse_num", "sex_code", "age_capped", "impost",
         "horse_weight", "weight_diff_num", "sire_id", "bms_id",
-        "days_since_last", "impost_diff", "dist_diff",
+        "days_since_last", "run_since_layoff", "impost_diff", "dist_diff",
         "class_diff", "is_class_up", "class_proven_gap", "surface_change",
         "prev1_rank", "prev2_rank", "prev3_rank", "avg3_rank", "avg2_rank", "best3_rank",
-        "prev1_speed", "prev2_speed", "avg3_speed", "max3_speed",
-        "prev1_time_diff", "avg3_time_diff", "min3_time_diff", "prev1_last_3f", "avg3_last3f_rank", "avg3_pos_ratio",
+        "prev1_speed", "prev2_speed", "avg3_speed", "max3_speed", "peak5_speed", "clean_avg_speed",
+        "prev1_time_diff", "avg3_time_diff", "min3_time_diff",
+        "prev1_adj_td", "avg3_adj_td", "min3_adj_td",
+        "prev1_last_3f", "avg3_last3f_rank", "avg3_pos_ratio",
         "prev1_pace_disadv", "avg3_pace_disadv", "prev1_unlucky", "avg3_unlucky",
-        "recent3_big_loss_cnt", "career_races", "career_win_rate", "career_top3_rate", "career_board_rate",
-        "horse_surf_speed", "horse_surf_top3",
-        "prev1_race_level", "horse_turn_speed", "horse_slope_speed", "horse_dist_top3", "horse_place_top3",
+        "recent3_big_loss_cnt", "career_races",
+        "horse_surf_speed", "horse_surf_top3", "horse_kire_score",
+        "prev1_race_level", "avg3_true_lvl", "avg3_beaten_fuku",
+        "horse_turn_speed", "horse_slope_speed", "horse_dist_top3", "horse_place_top3",
+        "horse_hybrid_cond", "horse_hybrid_dist", "horse_hybrid_place",
+        "race_front_ratio", "race_dist_down_ratio", "pace_fit_slow_kire", "pace_fit_slow_front",
+        "senchoku_outer_score",
         "sire_cond_rate", "sire_dist_rate",
-        "rel_avg3_speed", "rel_max3_speed", "rel_surf_speed", "rel_impost", "rel_sire_cond", "rel_top3_rate"
+        "rel_avg3_speed", "rel_max3_speed", "rel_peak5_speed", "rel_surf_speed", "rel_clean_spd",
+        "rel_adj_td", "rel_best_adj_td", "rel_true_lvl", "rel_impost", "rel_sire_cond",
+        "rel_hybrid_cond", "rel_hybrid_dist", "rel_hybrid_place"
     ]
 
     df_feat["target_win"] = (df_feat["rank"] == 1).astype(int)
     df_feat["target_place"] = (df_feat["rank"] <= 3).astype(int)
 
+    market_prob = (0.78 / df_feat["odds"].clip(lower=1.1)).clip(upper=0.85)
+    raw_ev_w = 1.0 + 0.8 / (1.0 + np.exp((market_prob - 0.25) * 15.0))
+    norm_ev_w = raw_ev_w / raw_ev_w.groupby(df_feat["race_id"]).transform("mean")
     is_new_kyoto = (df_feat["place_effective"] == "08_new")
-    df_feat["sample_weight"] = np.where(
-        is_new_kyoto, 1.5,
-        np.where(df_feat["year"] >= 2025, 1.3, 1.0)
-    )
-
-    test_start = pd.Timestamp("2026-09-01")
-    test_2026_df = df_feat[df_feat["race_date"] >= test_start].copy()
-
-    train_old = df_feat[df_feat["year"] <= 2024].copy()
-    train_new = df_feat[df_feat["race_date"] < test_start].copy()
-    val_split = pd.Timestamp("2026-06-01")
-    sub_tr_new = train_new[train_new["race_date"] < val_split]
-    sub_va_new = train_new[train_new["race_date"] >= val_split]
+    time_w = np.where(is_new_kyoto, 1.4, np.where(df_feat["year"] >= 2025, 1.25, 1.0))
+    df_feat["sample_weight"] = time_w * norm_ev_w
 
     lgb_params = {
         "objective": "binary",
@@ -383,10 +432,10 @@ if __name__ == "__main__":
         "learning_rate": 0.025,
         "num_leaves": 23,
         "min_child_samples": 60,
-        "cat_smooth": 35.0,
-        "min_data_per_group": 120,
-        "reg_alpha": 1.5,
-        "reg_lambda": 3.0,
+        "cat_smooth": 100.0,
+        "min_data_per_group": 220,
+        "reg_alpha": 2.0,
+        "reg_lambda": 4.0,
         "feature_fraction": 0.70,
         "bagging_fraction": 0.8,
         "bagging_freq": 1,
@@ -394,69 +443,47 @@ if __name__ == "__main__":
         "verbose": -1
     }
 
-    print(f"3. 2026年秋競馬（{test_start.strftime('%Y-%m-%d')}〜 / {test_2026_df['race_id'].nunique()}R）を共通テストとして精度検証中...")
+    val_split = pd.Timestamp("2026-08-01")
+    sub_tr = df_feat[df_feat["race_date"] < val_split]
+    sub_va = df_feat[df_feat["race_date"] >= val_split]
 
-    m_win_old = lgb.LGBMClassifier(**lgb_params, n_estimators=1200)
-    m_win_old.fit(
-        train_old[feature_cols_v3], train_old["target_win"],
-        sample_weight=train_old["sample_weight"],
-        eval_set=[(test_2026_df[feature_cols_v3], test_2026_df["target_win"])],
-        callbacks=[lgb.early_stopping(50, verbose=False)]
-    )
-    m_plc_old = lgb.LGBMClassifier(**lgb_params, n_estimators=1200)
-    m_plc_old.fit(
-        train_old[feature_cols_v3], train_old["target_place"],
-        sample_weight=train_old["sample_weight"],
-        eval_set=[(test_2026_df[feature_cols_v3], test_2026_df["target_place"])],
-        callbacks=[lgb.early_stopping(50, verbose=False)]
-    )
-
+    print("3. キャリブレーション器と最適イテレーション数を算出中...")
     probe_win = lgb.LGBMClassifier(**lgb_params, n_estimators=1500)
     probe_win.fit(
-        sub_tr_new[feature_cols_v3], sub_tr_new["target_win"],
-        sample_weight=sub_tr_new["sample_weight"],
-        eval_set=[(sub_va_new[feature_cols_v3], sub_va_new["target_win"])],
+        sub_tr[feature_cols_v43], sub_tr["target_win"],
+        sample_weight=sub_tr["sample_weight"],
+        eval_set=[(sub_va[feature_cols_v43], sub_va["target_win"])],
         callbacks=[lgb.early_stopping(50, verbose=False)]
     )
     iter_w = max(150, int(probe_win.best_iteration_ * 1.1))
 
+    iso_cal = IsotonicRegression(y_min=0.001, y_max=0.95, out_of_bounds="clip")
+    iso_cal.fit(probe_win.predict_proba(sub_va[feature_cols_v43])[:, 1], sub_va["target_win"])
+
     probe_plc = lgb.LGBMClassifier(**lgb_params, n_estimators=1500)
     probe_plc.fit(
-        sub_tr_new[feature_cols_v3], sub_tr_new["target_place"],
-        sample_weight=sub_tr_new["sample_weight"],
-        eval_set=[(sub_va_new[feature_cols_v3], sub_va_new["target_place"])],
+        sub_tr[feature_cols_v43], sub_tr["target_place"],
+        sample_weight=sub_tr["sample_weight"],
+        eval_set=[(sub_va[feature_cols_v43], sub_va["target_place"])],
         callbacks=[lgb.early_stopping(50, verbose=False)]
     )
     iter_p = max(150, int(probe_plc.best_iteration_ * 1.1))
 
-    m_win_new = lgb.LGBMClassifier(**lgb_params, n_estimators=iter_w)
-    m_win_new.fit(train_new[feature_cols_v3], train_new["target_win"], sample_weight=train_new["sample_weight"])
-
-    m_plc_new = lgb.LGBMClassifier(**lgb_params, n_estimators=iter_p)
-    m_plc_new.fit(train_new[feature_cols_v3], train_new["target_place"], sample_weight=train_new["sample_weight"])
-
-    res_old = eval_model_metrics(test_2026_df, m_win_old, m_plc_old, feature_cols_v3, "旧範囲 (〜2024年学習)")
-    res_new = eval_model_metrics(test_2026_df, m_win_new, m_plc_new, feature_cols_v3, "新範囲 (〜2026年8月学習)")
-    comp_df = pd.DataFrame([res_old, res_new])
-
-    print("\n=========== 【2026年秋レース 学習範囲比較テスト (2026/09〜)】 ===========")
-    print(comp_df.to_string(index=False))
-    print("==========================================================================")
-
     max_date = df_feat["race_date"].max()
-    print(f"\n4. 本番用モデルを全期間データ（〜{max_date.strftime('%Y-%m-%d')} / {len(df_feat):,}行）でフル学習中...")
+    print(f"4. 本番用モデル Ver.4.3 を全期間データ（〜{max_date.strftime('%Y-%m-%d')} / {len(df_feat):,}行）でフル学習中...")
     m_win_prod = lgb.LGBMClassifier(**lgb_params, n_estimators=iter_w)
-    m_win_prod.fit(df_feat[feature_cols_v3], df_feat["target_win"], sample_weight=df_feat["sample_weight"])
+    m_win_prod.fit(df_feat[feature_cols_v43], df_feat["target_win"], sample_weight=df_feat["sample_weight"])
 
     m_plc_prod = lgb.LGBMClassifier(**lgb_params, n_estimators=iter_p)
-    m_plc_prod.fit(df_feat[feature_cols_v3], df_feat["target_place"], sample_weight=df_feat["sample_weight"])
+    m_plc_prod.fit(df_feat[feature_cols_v43], df_feat["target_place"], sample_weight=df_feat["sample_weight"])
 
     artifacts = {
         "model_win": m_win_prod,
         "model_place": m_plc_prod,
-        "feature_cols": feature_cols_v3,
+        "iso_cal": iso_cal,
+        "feature_cols": feature_cols_v43,
         "ref_stats": ref_stats,
         "cat_dtypes": {c: df_feat[c].dtype for c in cat_cols}
     }
     joblib.dump(artifacts, "keiba_models.pkl")
-    print("5. 完了！過去走精査を強化した最新モデル 'keiba_models.pkl' を保存しました。")
+    print("5. 完了！本番モデル 'keiba_models.pkl' を Ver.4.3 に更新しました。")
