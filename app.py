@@ -478,51 +478,118 @@ def _to_nk_race_id(jra_rid: str) -> str:
     s = str(jra_rid).strip()
     return (s[0:4] + s[8:16]) if len(s) == 16 else s
 
-def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict) -> tuple[int, int]:
+def get_target_weekend_ymds_jst() -> list[str]:
+    import datetime
+    jst = datetime.timezone(datetime.timedelta(hours=9))
+    today = datetime.datetime.now(jst).date()
+    if today.weekday() == 6:  # 日曜なら前日土曜＋当日日曜
+        sat = today - datetime.timedelta(days=1)
+        sun = today
+    else:  # 月〜土曜ならその週の土曜＋日曜
+        sat = today + datetime.timedelta(days=(5 - today.weekday()) % 7)
+        sun = sat + datetime.timedelta(days=1)
+    return [sat.strftime("%Y%m%d"), sun.strftime("%Y%m%d")]
+
+def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: pd.DataFrame | None = None) -> tuple[int, int]:
     import urllib.request
     import random
-    rids = day_df["race_id"].astype(str).unique().tolist()
-    num_to_hid = {}
-    for r in day_df.itertuples():
+    import re
+
+    target_ymds = get_target_weekend_ymds_jst()
+    base_df = full_df if full_df is not None else day_df
+
+    # もし対象週末（例: 来週月曜以降に押した際の来週土日）がまだデータに無ければ、cloud_prepを実行して自動生成
+    existing_ymds = set(base_df["year"].astype(str) + base_df["month_day"].astype(str).str.zfill(4))
+    if not any(y in existing_ymds for y in target_ymds):
         try:
-            num_to_hid[(str(r.race_id), int(r.horse_num))] = str(r.horse_id).strip()
+            import cloud_prep
+            cloud_prep.main()
+            st.cache_data.clear()
+            base_df = pd.read_csv("weekend_features.csv", dtype={"race_id": str, "horse_id": str, "year": str, "month_day": str})
         except Exception:
             pass
+
+    wk_ymds = base_df["year"].astype(str) + base_df["month_day"].astype(str).str.zfill(4)
+    target_df = base_df[wk_ymds.isin(target_ymds)].copy()
+    if len(target_df) == 0:
+        target_df = day_df.copy()
+
+    rids = target_df["race_id"].astype(str).unique().tolist()
+    num_to_hid = {}
+    name_to_hid = {}
+    for _, r in target_df.iterrows():
+        rid_s = str(r["race_id"])
+        hid_s = str(r["horse_id"])
+        if pd.notna(r.get("horse_num")) and int(r["horse_num"]) > 0:
+            num_to_hid[(rid_s, int(r["horse_num"]))] = hid_s
+        hname_s = re.sub(r"\s+", "", str(r.get("horse_name", "")))
+        if hname_s:
+            name_to_hid[(rid_s, hname_s)] = hid_s
+
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     updated_races = 0
     updated_horses = 0
-    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
     for idx, rid in enumerate(rids):
         if idx > 0:
-            time.sleep(random.uniform(2.0, 3.0))
+            time.sleep(random.uniform(0.8, 1.5))
         nk_id = _to_nk_race_id(rid)
-        url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=init&output=json"
-        req = urllib.request.Request(url, headers={
-            "User-Agent": ua,
-            "Referer": f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
-        })
+        r_updated = False
+
+        # 1) まず出馬表ページから確定枠順（馬番）と予想オッズを取得
+        shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
+        try:
+            s_req = urllib.request.Request(shutuba_url, headers={"User-Agent": ua})
+            s_html = urllib.request.urlopen(s_req, timeout=10).read().decode("utf-8", errors="ignore")
+            for tr in re.findall(r'<tr[^>]*class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S):
+                m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
+                if not m_h:
+                    continue
+                bamei = re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", m_h.group(1)))
+                hid = name_to_hid.get((rid, bamei))
+                if not hid:
+                    continue
+
+                tds = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
+                if len(tds) > 1 and tds[1].isdigit():
+                    umaban_i = int(tds[1])
+                    if 1 <= umaban_i <= 18:
+                        shared_store["draw_dict"][f"{rid}_{hid}"] = umaban_i
+                        num_to_hid[(rid, umaban_i)] = hid
+                        r_updated = True
+
+                m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
+                if m_odds:
+                    o_txt = re.sub(r"<[^>]+>", "", m_odds.group(1)).strip()
+                    if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
+                        shared_store["odds_dict"][f"{rid}_{hid}"] = float(o_txt)
+                        updated_horses += 1
+                        r_updated = True
+        except Exception:
+            pass
+
+        # 2) 公式単勝オッズAPIが発売中であれば最新オッズで上書き
+        api_url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=init&output=json"
+        req = urllib.request.Request(api_url, headers={"User-Agent": ua, "Referer": shutuba_url})
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
-                if resp.status != 200:
-                    break
                 data = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        except Exception:
-            continue
-        raw_odds = data.get("data", {}).get("odds", {}).get("1", {})
-        if isinstance(raw_odds, dict) and raw_odds:
-            r_cnt = 0
-            for umaban_str, vals in raw_odds.items():
-                if umaban_str.isdigit() and isinstance(vals, list) and len(vals) > 0:
-                    try:
+            raw_odds = data.get("data", {}).get("odds", {}).get("1", {})
+            if isinstance(raw_odds, dict) and raw_odds:
+                for umaban_str, vals in raw_odds.items():
+                    if umaban_str.isdigit() and isinstance(vals, list) and len(vals) > 0:
                         val = float(vals[0])
                         hid = num_to_hid.get((rid, int(umaban_str)))
-                        if val > 0 and hid:
+                        if val >= 1.0 and hid:
                             shared_store["odds_dict"][f"{rid}_{hid}"] = val
-                            r_cnt += 1
                             updated_horses += 1
-                    except Exception:
-                        pass
-            if r_cnt > 0:
-                updated_races += 1
+                            r_updated = True
+        except Exception:
+            pass
+
+        if r_updated:
+            updated_races += 1
+
     return updated_races, updated_horses
 
 @st.cache_resource
