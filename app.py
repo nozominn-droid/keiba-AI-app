@@ -1623,22 +1623,19 @@ else:
     last_fetch_ts = float(shared_store.get("last_nk_fetch_ts", 0.0))
     cooldown_rem = int(300 - (now_ts - last_fetch_ts))
     can_fetch_nk = cooldown_rem <= 0
-    fetch_btn_label = (
-        f"🌐 最新オッズ取得 ({selected_ymd} 全レース)"
-        if can_fetch_nk
-        else f"⏳ 最新オッズ取得 (あと {cooldown_rem // 60}分{cooldown_rem % 60:02d}秒)"
-    )
+    _wk_ymds = get_target_weekend_ymds_jst()
+    _wk_disp = f"{_wk_ymds[0][4:6]}/{_wk_ymds[0][6:]}・{_wk_ymds[1][4:6]}/{_wk_ymds[1][6:]}"
+    fetch_btn_label = f"🌐 週末最新枠順・オッズ一括取得 ({_wk_disp} 全レース)"
     if st.button(fetch_btn_label, disabled=not can_fetch_nk, use_container_width=True):
-        with st.spinner(f"{selected_ymd} の全レース最新単勝オッズを取得中（約30秒）..."):
-            r_cnt, h_cnt = fetch_day_live_odds_safe(day_df, shared_store)
+        with st.spinner(f"{_wk_disp} の土日全レース最新枠順・単勝オッズを取得中..."):
+            r_cnt, h_cnt = fetch_day_live_odds_safe(day_df, shared_store, full_df=df_raw)
             shared_store["last_nk_fetch_ts"] = time.time()
             save_shared_store()
-        if h_cnt > 0:
-            st.toast(f"✅ {r_cnt}レース（{h_cnt}頭）の最新オッズを反映しました！")
+        if r_cnt > 0 or h_cnt > 0:
+            st.toast(f"{_wk_disp} の {r_cnt}レース分の枠順・最新オッズを更新しました！", icon="✅")
         else:
-            st.warning("⚠️ オッズを取得できませんでした（発売前または通信制限）。")
+            st.warning("⚠️ データを取得できませんでした（発売前または通信制限）。")
         st.rerun()
-
     entered_odds_cnt = len(shared_store["odds_dict"])
     entered_draw_cnt = len(shared_store["draw_dict"])
     total_entered = entered_odds_cnt + entered_draw_cnt
