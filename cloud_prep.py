@@ -146,18 +146,22 @@ def fetch_netkeiba_weekend(past_df):
             # クラス判定は該当レースの見出しブロック内のみで行う（ページ全体の誤マッチ防止）
             head_block = (m_title.group(0) if m_title else "") + " " + d2_txt
             full_info = r_name + " " + d2_txt
-            if "Icon_GradeType1" in head_block or "(G1)" in full_info or "Ｇ１" in full_info:
-                g_code, c_code = "A", "999"
-            elif "Icon_GradeType2" in head_block or "(G2)" in full_info or "Ｇ２" in full_info:
-                g_code, c_code = "B", "999"
-            elif "Icon_GradeType3" in head_block or "(G3)" in full_info or "Ｇ３" in full_info:
-                g_code, c_code = "C", "999"
-            elif "オープン" in full_info or "リステッド" in full_info or "(L)" in full_info:
-                g_code, c_code = " ", "999"
-            elif "3勝" in full_info or "1600万" in full_info:
+            title_only = m_title.group(0) if m_title else ""
+            full_info = r_name + " " + d2_txt
+            if "3勝" in full_info or "1600万" in full_info:
                 g_code, c_code = " ", "016"
             elif "2勝" in full_info or "1000万" in full_info:
                 g_code, c_code = " ", "010"
+            elif "1勝" in full_info or "500万" in full_info or "新馬" in full_info or "未勝利" in full_info:
+                continue
+            elif "オープン" in full_info or "リステッド" in full_info or "(L)" in full_info or "（Ｌ）" in full_info:
+                g_code, c_code = " ", "999"
+            elif "(G1)" in r_name or "（Ｇ１）" in r_name or "Icon_GradeType1" in title_only:
+                g_code, c_code = "A", "999"
+            elif "(G2)" in r_name or "（Ｇ２）" in r_name or "Icon_GradeType2" in title_only:
+                g_code, c_code = "B", "999"
+            elif "(G3)" in r_name or "（Ｇ３）" in r_name or "Icon_GradeType3" in title_only:
+                g_code, c_code = "C", "999"
             else:
                 continue
 
