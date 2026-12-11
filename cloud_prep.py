@@ -103,10 +103,12 @@ def fetch_netkeiba_weekend(past_df):
     if "grade_code" in p_sorted.columns and "race_name" in p_sorted.columns:
         g_rows = p_sorted[p_sorted["grade_code"].astype(str).str.strip().isin(["A", "B", "C", "D"])]
         for _, gr in g_rows[["race_name", "grade_code"]].drop_duplicates("race_name").iterrows():
-            rn_clean = re.sub(r"^(?:第\d+回|農林水産省賞典|テレビ東京杯|日刊スポーツ賞|スポーツニッポン賞|ラジオＮＩＫＫＥＩ賞|サンケイスポーツ賞|関西テレビ放送賞|中日スポーツ賞|東京スポーツ杯|毎日杯|京都新聞杯|神戸新聞杯|朝日杯|産経賞)\s*", "", str(gr["race_name"]).strip())
-            grade_name_map[str(gr["race_name"]).strip()] = str(gr["grade_code"]).strip()
-            if rn_clean:
-                grade_name_map[rn_clean] = str(gr["grade_code"]).strip()
+            raw_rn = str(gr["race_name"]).strip()
+            g_v = str(gr["grade_code"]).strip()
+            rn_clean = re.sub(r"^(?:第\d+回|農林水産省賞典|テレビ東京杯|日刊スポーツ賞|スポーツニッポン賞|ラジオＮＩＫＫＥＩ賞|サンケイスポーツ賞|関西テレビ放送賞|中日スポーツ賞|東京スポーツ杯|毎日杯|京都新聞杯|神戸新聞杯|朝日杯|産経賞)\s*", "", raw_rn)
+            for cand in [raw_rn, rn_clean, raw_rn.replace("ステークス", "S"), rn_clean.replace("ステークス", "S")]:
+                if cand:
+                    grade_name_map[cand] = g_v
 
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     all_rows = []
@@ -161,8 +163,9 @@ def fetch_netkeiba_weekend(past_df):
             full_info = unicodedata.normalize("NFKC", r_name + " " + d2_txt)
             r_name_norm = unicodedata.normalize("NFKC", r_name).strip()
 
-            # 過去重賞辞書との照合
-            matched_grade = grade_name_map.get(r_name_norm, "")
+            # 過去重賞辞書との照合（「S」と「ステークス」の表記ゆれを吸収）
+            r_name_st = re.sub(r"S$", "ステークス", r_name_norm)
+            matched_grade = grade_name_map.get(r_name_norm) or grade_name_map.get(r_name_st, "")
             if not matched_grade:
                 for g_key, g_val in grade_name_map.items():
                     if len(g_key) >= 4 and (g_key in r_name_norm or r_name_norm in g_key):
