@@ -1,0 +1,27 @@
+name: Update Weekend Predictions
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 1 * * 5,6'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install pandas numpy scikit-learn lightgbm joblib
+      - name: Run cloud_prep.py
+        run: python cloud_prep.py
+      - name: Commit and push updated weekend_features.csv
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add weekend_features.csv
+          git commit -m "Auto update weekend predictions (2 weeks)" || exit 0
+          git push
