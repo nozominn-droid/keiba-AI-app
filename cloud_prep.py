@@ -156,11 +156,11 @@ def fetch_netkeiba_weekend(past_df):
                 continue
             elif "オープン" in full_info or "リステッド" in full_info or "(L)" in full_info or "（Ｌ）" in full_info:
                 g_code, c_code = " ", "999"
-            elif "(G1)" in r_name or "（Ｇ１）" in r_name or "Icon_GradeType1" in title_only:
+            elif "(G1)" in r_name or "（Ｇ１）" in r_name:
                 g_code, c_code = "A", "999"
-            elif "(G2)" in r_name or "（Ｇ２）" in r_name or "Icon_GradeType2" in title_only:
+            elif "(G2)" in r_name or "（Ｇ２）" in r_name:
                 g_code, c_code = "B", "999"
-            elif "(G3)" in r_name or "（Ｇ３）" in r_name or "Icon_GradeType3" in title_only:
+            elif "(G3)" in r_name or "（Ｇ３）" in r_name:
                 g_code, c_code = "C", "999"
             else:
                 continue
