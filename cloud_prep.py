@@ -98,6 +98,16 @@ def fetch_netkeiba_weekend(past_df):
     um_sub = p_sorted.drop_duplicates("horse_name")[["horse_name", "horse_id", "sex_code", "sire_id", "bms_id"]]
     um_map = um_sub.set_index("horse_name").to_dict("index")
 
+    # 過去DBの重賞実績から「レース名 -> グレード(A:G1, B:G2, C:G3, D:重賞)」辞書を構築
+    grade_name_map = {}
+    if "grade_code" in p_sorted.columns and "race_name" in p_sorted.columns:
+        g_rows = p_sorted[p_sorted["grade_code"].astype(str).str.strip().isin(["A", "B", "C", "D"])]
+        for _, gr in g_rows[["race_name", "grade_code"]].drop_duplicates("race_name").iterrows():
+            rn_clean = re.sub(r"^(?:第\d+回|農林水産省賞典|テレビ東京杯|日刊スポーツ賞|スポーツニッポン賞|ラジオＮＩＫＫＥＩ賞|サンケイスポーツ賞|関西テレビ放送賞|中日スポーツ賞|東京スポーツ杯|毎日杯|京都新聞杯|神戸新聞杯|朝日杯|産経賞)\s*", "", str(gr["race_name"]).strip())
+            grade_name_map[str(gr["race_name"]).strip()] = str(gr["grade_code"]).strip()
+            if rn_clean:
+                grade_name_map[rn_clean] = str(gr["grade_code"]).strip()
+
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     all_rows = []
     seen_place_race = set()
@@ -146,10 +156,18 @@ def fetch_netkeiba_weekend(past_df):
             m_data2 = re.search(r'<div[^>]*class="[^"]*RaceData02[^"]*"[^>]*>(.*?)</div>', s_html, flags=re.S)
             d2_txt = re.sub(r"<[^>]+>", " ", m_data2.group(1)) if m_data2 else ""
 
-            # クラス判定（全角→半角正規化＋アイコン番号の単語境界一致で100%正確に判定）
+            # クラス判定（条件戦判定後、過去重賞辞書＆HTMLアイコンの両方でG1/G2/G3を確定）
             title_only = s_html.split("RaceData01")[0] if "RaceData01" in s_html else (m_title.group(0) if m_title else "")
             full_info = unicodedata.normalize("NFKC", r_name + " " + d2_txt)
-            r_name_norm = unicodedata.normalize("NFKC", r_name)
+            r_name_norm = unicodedata.normalize("NFKC", r_name).strip()
+
+            # 過去重賞辞書との照合
+            matched_grade = grade_name_map.get(r_name_norm, "")
+            if not matched_grade:
+                for g_key, g_val in grade_name_map.items():
+                    if len(g_key) >= 4 and (g_key in r_name_norm or r_name_norm in g_key):
+                        matched_grade = g_val
+                        break
 
             if "3勝" in full_info or "1600万" in full_info:
                 g_code, c_code = " ", "016"
@@ -157,6 +175,8 @@ def fetch_netkeiba_weekend(past_df):
                 g_code, c_code = " ", "010"
             elif "1勝" in full_info or "500万" in full_info or "新馬" in full_info or "未勝利" in full_info:
                 continue
+            elif matched_grade in ["A", "B", "C", "D"]:
+                g_code, c_code = matched_grade, "999"
             elif re.search(r"Icon_GradeType1", title_only) or "(G1)" in r_name_norm:
                 g_code, c_code = "A", "999"
             elif re.search(r"Icon_GradeType2", title_only) or "(G2)" in r_name_norm:
