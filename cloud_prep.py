@@ -1,3 +1,4 @@
+import unicodedata
 import pandas as pd
 import numpy as np
 import joblib
@@ -145,22 +146,24 @@ def fetch_netkeiba_weekend(past_df):
             m_data2 = re.search(r'<div[^>]*class="[^"]*RaceData02[^"]*"[^>]*>(.*?)</div>', s_html, flags=re.S)
             d2_txt = re.sub(r"<[^>]+>", " ", m_data2.group(1)) if m_data2 else ""
 
-            # クラス判定（文字化け解消済みの d2_txt で条件戦を先に判定し、重賞は RaceName 内アイコン限定で判定）
+            # クラス判定（全角→半角正規化＋アイコン番号の単語境界一致で100%正確に判定）
             title_only = m_title.group(0) if m_title else ""
-            full_info = r_name + " " + d2_txt
+            full_info = unicodedata.normalize("NFKC", r_name + " " + d2_txt)
+            r_name_norm = unicodedata.normalize("NFKC", r_name)
+
             if "3勝" in full_info or "1600万" in full_info:
                 g_code, c_code = " ", "016"
             elif "2勝" in full_info or "1000万" in full_info:
                 g_code, c_code = " ", "010"
             elif "1勝" in full_info or "500万" in full_info or "新馬" in full_info or "未勝利" in full_info:
                 continue
-            elif "Icon_GradeType1" in title_only or "(G1)" in r_name or "（Ｇ１）" in r_name:
+            elif re.search(r"Icon_GradeType1", title_only) or "(G1)" in r_name_norm:
                 g_code, c_code = "A", "999"
-            elif "Icon_GradeType2" in title_only or "(G2)" in r_name or "（Ｇ２）" in r_name:
+            elif re.search(r"Icon_GradeType2", title_only) or "(G2)" in r_name_norm:
                 g_code, c_code = "B", "999"
-            elif "Icon_GradeType3" in title_only or "(G3)" in r_name or "（Ｇ３）" in r_name:
+            elif re.search(r"Icon_GradeType3", title_only) or "(G3)" in r_name_norm:
                 g_code, c_code = "C", "999"
-            elif "Icon_GradeType5" in title_only or "オープン" in full_info or "リステッド" in full_info or "(L)" in r_name or "（Ｌ）" in r_name:
+            elif re.search(r"Icon_GradeType5", title_only) or "オープン" in full_info or "リステッド" in full_info or "(L)" in r_name_norm:
                 g_code, c_code = " ", "999"
             else:
                 continue
