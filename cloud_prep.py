@@ -147,7 +147,7 @@ def fetch_netkeiba_weekend(past_df):
             d2_txt = re.sub(r"<[^>]+>", " ", m_data2.group(1)) if m_data2 else ""
 
             # クラス判定（全角→半角正規化＋アイコン番号の単語境界一致で100%正確に判定）
-            title_only = m_title.group(0) if m_title else ""
+            title_only = s_html.split("RaceData01")[0] if "RaceData01" in s_html else (m_title.group(0) if m_title else "")
             full_info = unicodedata.normalize("NFKC", r_name + " " + d2_txt)
             r_name_norm = unicodedata.normalize("NFKC", r_name)
 
