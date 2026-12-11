@@ -93,13 +93,13 @@ def fetch_netkeiba_weekend(past_df):
     target_ymds = [sat.strftime("%Y%m%d"), sun.strftime("%Y%m%d")]
     print(f"対象週末: {target_ymds}")
 
-    # past_dfから馬名->ID・血統マスタを構築
     p_sorted = past_df.sort_values("race_id", ascending=False)
     um_sub = p_sorted.drop_duplicates("horse_name")[["horse_name", "horse_id", "sex_code", "sire_id", "bms_id"]]
     um_map = um_sub.set_index("horse_name").to_dict("index")
 
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
     all_rows = []
+    seen_place_race = set()
 
     for ymd in target_ymds:
         list_url = f"https://race.netkeiba.com/top/race_list_sub.html?kaisai_date={ymd}"
@@ -118,27 +118,41 @@ def fetch_netkeiba_weekend(past_df):
             if r_num < 8:
                 continue
 
+            # 同一日付・競馬場・レース番号の重複を防止
+            pr_key = (ymd, p_code, r_num)
+            if pr_key in seen_place_race:
+                continue
+
             shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_rid}"
             try:
                 s_html = urllib.request.urlopen(urllib.request.Request(shutuba_url, headers=headers), timeout=12).read().decode("utf-8", errors="ignore")
             except Exception:
                 continue
 
-            m_title = re.search(r'<div class="RaceName"[^>]*>(.*?)</div>', s_html, flags=re.S)
-            r_name = re.sub(r"<[^>]+>", "", m_title.group(1)).strip() if m_title else f"{r_num}R"
-            m_data1 = re.search(r'<div class="RaceData01"[^>]*>(.*?)</div>', s_html, flags=re.S)
+            # レース名取得（h1 class="RaceName" または div class="RaceName" に対応）
+            m_title = re.search(r'<(?:h1|div)[^>]*class="[^"]*RaceName[^"]*"[^>]*>(.*?)</(?:h1|div)>', s_html, flags=re.S)
+            if m_title:
+                r_name_raw = re.sub(r"<[^>]+>", "", m_title.group(1)).strip()
+                r_name = re.sub(r"\s+", " ", r_name_raw).strip()
+            else:
+                m_og = re.search(r'<title>(.*?)[\s|｜]', s_html)
+                r_name = m_og.group(1).strip() if m_og else "特別"
+
+            m_data1 = re.search(r'<div[^>]*class="[^"]*RaceData01[^"]*"[^>]*>(.*?)</div>', s_html, flags=re.S)
             d1_txt = re.sub(r"<[^>]+>", " ", m_data1.group(1)) if m_data1 else ""
-            m_data2 = re.search(r'<div class="RaceData02"[^>]*>(.*?)</div>', s_html, flags=re.S)
+            m_data2 = re.search(r'<div[^>]*class="[^"]*RaceData02[^"]*"[^>]*>(.*?)</div>', s_html, flags=re.S)
             d2_txt = re.sub(r"<[^>]+>", " ", m_data2.group(1)) if m_data2 else ""
 
+            # クラス判定は該当レースの見出しブロック内のみで行う（ページ全体の誤マッチ防止）
+            head_block = (m_title.group(0) if m_title else "") + " " + d2_txt
             full_info = r_name + " " + d2_txt
-            if "Icon_GradeType1" in s_html or "(G1)" in r_name or "Ｇ１" in r_name:
+            if "Icon_GradeType1" in head_block or "(G1)" in full_info or "Ｇ１" in full_info:
                 g_code, c_code = "A", "999"
-            elif "Icon_GradeType2" in s_html or "(G2)" in r_name or "Ｇ２" in r_name:
+            elif "Icon_GradeType2" in head_block or "(G2)" in full_info or "Ｇ２" in full_info:
                 g_code, c_code = "B", "999"
-            elif "Icon_GradeType3" in s_html or "(G3)" in r_name or "Ｇ３" in r_name:
+            elif "Icon_GradeType3" in head_block or "(G3)" in full_info or "Ｇ３" in full_info:
                 g_code, c_code = "C", "999"
-            elif "オープン" in full_info or "リステッド" in full_info or "(L)" in r_name:
+            elif "オープン" in full_info or "リステッド" in full_info or "(L)" in full_info:
                 g_code, c_code = " ", "999"
             elif "3勝" in full_info or "1600万" in full_info:
                 g_code, c_code = " ", "016"
@@ -155,11 +169,13 @@ def fetch_netkeiba_weekend(past_df):
             m_time = re.search(r"(\d{2}):(\d{2})発走", d1_txt)
             post_t = f"{m_time.group(1)}{m_time.group(2)}" if m_time else "1500"
 
-            jra_rid = f"{ymd}{nk_rid[4:12]}"
             trs = re.findall(r'<tr[^>]*class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S)
             head_cnt = len(trs)
             if head_cnt == 0:
                 continue
+
+            seen_place_race.add(pr_key)
+            jra_rid = f"{ymd}{nk_rid[4:12]}"
 
             for idx_row, tr in enumerate(trs, 1):
                 m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
@@ -170,7 +186,6 @@ def fetch_netkeiba_weekend(past_df):
                 h_id = u_info.get("horse_id", f"9999{idx_row:06d}")
 
                 tds = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
-                # 枠番・馬番（確定していれば数字が入る）
                 raw_waku = int(tds[0]) if len(tds) > 0 and tds[0].isdigit() else 0
                 raw_uma = int(tds[1]) if len(tds) > 1 and tds[1].isdigit() else 0
 
@@ -260,7 +275,6 @@ def main():
         for r in target_df.itertuples()
     ]
 
-    # WIN5判定
     race_meta = target_df[["race_id", "year", "month_day", "race_num", "post_time"]].drop_duplicates()
     race_meta["ymd"] = race_meta["year"].astype(str) + race_meta["month_day"].astype(str).str.zfill(4)
     race_meta["post_time_num"] = pd.to_numeric(race_meta["post_time"], errors="coerce").fillna(0)
@@ -323,11 +337,12 @@ def main():
     final_up["sort_sub"] = np.where(final_up["is_pre_draw"] == 1, -final_up["init_win_rate"], final_up["horse_num"])
     final_up = final_up.sort_values(["year", "month_day", "place_code", "race_num", "sort_sub"]).drop(columns=["sort_sub"])
 
-    # 既存の先週分（weekend_features.csv）と結合して2週末分を保持
+    # 先週分（12/05・12/06など今週末より前の直近開催日）のみ残して、今回の重複した今週末データを完全に置き換える
     try:
         old_df = pd.read_csv("weekend_features.csv", dtype={"race_id": str, "horse_id": str, "year": str, "month_day": str})
-        old_df = old_df[~old_df["race_id"].isin(set(final_up["race_id"]))].copy()
-        # 直近2週末（最新日から9日以内）のみ残す
+        new_ymds = set(final_up["year"].astype(str) + final_up["month_day"].astype(str).str.zfill(4))
+        old_ymds = old_df["year"].astype(str) + old_df["month_day"].astype(str).str.zfill(4)
+        old_df = old_df[~old_ymds.isin(new_ymds)].copy()
         merged = pd.concat([old_df, final_up], ignore_index=True)
         merged["ymd_int"] = (merged["year"].astype(str) + merged["month_day"].astype(str).str.zfill(4)).astype(int)
         max_ymd = merged["ymd_int"].max()
