@@ -703,14 +703,18 @@ def run_ai_prediction(df):
 
     d["AI勝率"] = d["adj_win"] / d.groupby("race_id")["adj_win"].transform("sum") * 100
     d["AI複勝率"] = d["adj_place"] / d.groupby("race_id")["adj_place"].transform("sum") * 300
-    d["has_custom_odds"] = [
-        1 if f"{r['race_id']}_{r['horse_id']}" in shared_store["odds_dict"] else 0
-        for _, r in d.iterrows()
-    ]
-    d["オッズ"] = [
-        shared_store["odds_dict"].get(f"{r['race_id']}_{r['horse_id']}", 10.0)
-        for _, r in d.iterrows()
-    ]
+    def _resolve_odds(r):
+        k = f"{r['race_id']}_{r['horse_id']}"
+        if k in shared_store["odds_dict"]:
+            return 1, float(shared_store["odds_dict"][k])
+        nk_o = pd.to_numeric(r.get("nk_pred_odds", np.nan), errors="coerce")
+        if pd.notna(nk_o) and nk_o >= 1.0:
+            return 1, float(nk_o)
+        return 0, 10.0
+
+    _resolved = [_resolve_odds(r) for _, r in d.iterrows()]
+    d["has_custom_odds"] = [x[0] for x in _resolved]
+    d["オッズ"] = [x[1] for x in _resolved]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
     d["AI順位"] = d.groupby("race_id")["AI勝率"].rank(ascending=False, method="first")
     d["オッズ人気"] = d.groupby("race_id")["オッズ"].rank(ascending=True, method="min")
@@ -1389,7 +1393,7 @@ elif st.session_state["selected_race_id"] is not None:
     for idx, row in race_df.iterrows():
         h_id = str(row["horse_id"])
         odds_key = f"{rid}_{h_id}"
-        cur_odds = float(shared_store["odds_dict"].get(odds_key, 10.0))
+        cur_odds = float(row["オッズ"])
         ev_val = (row["AI勝率"] / 100.0) * cur_odds
         is_buy = h_id in buy_horse_ids
         is_danger_h = str(row.get("危険人気", "")) == "⚠️危険人気"

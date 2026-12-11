@@ -117,8 +117,188 @@ ORDER BY
     ra.kaisai_nen ASC, ra.kaisai_tsukihi ASC, ra.keibajo_code ASC, ra.race_bango ASC, raw_horse_num ASC, se.bamei ASC;
 """
 
+
+def fetch_netkeiba_upcoming_weekend(conn_params):
+    import datetime
+    today = datetime.date.today()
+    # 今週の土曜・日曜の日付を特定（金曜〜日曜ならその週末、月〜木なら次の週末）
+    days_to_sat = (5 - today.weekday()) % 7
+    if today.weekday() == 6:  # 日曜日の場合は前日土曜も含める
+        sat = today - datetime.timedelta(days=1)
+        sun = today
+    else:
+        sat = today + datetime.timedelta(days=days_to_sat)
+        sun = sat + datetime.timedelta(days=1)
+    target_ymds = [sat.strftime("%Y%m%d"), sun.strftime("%Y%m%d")]
+
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+    place_rev = {
+        "札幌": "01", "函館": "02", "福島": "03", "新潟": "04", "東京": "05",
+        "中山": "06", "中京": "07", "京都": "08", "阪神": "09", "小倉": "10"
+    }
+
+    # DBから馬名->血統ID/性別、騎手名->騎手コードのマスタを引く
+    with psycopg2.connect(**conn_params) as conn:
+        um_df = pd.read_sql("SELECT TRIM(bamei) AS bamei, TRIM(ketto_toroku_bango) AS horse_id, seibetsu_code AS sex_code, TRIM(ketto_joho_01a) AS sire_id, TRIM(ketto_joho_05a) AS bms_id FROM jvd_um", conn)
+        ks_df = pd.read_sql("SELECT TRIM(kishumei_ryakusho) AS kishumei, TRIM(kishu_code) AS jockey_id FROM jvd_ks", conn)
+
+    um_map = um_df.drop_duplicates("bamei").set_index("bamei").to_dict("index")
+    ks_map = ks_df.drop_duplicates("kishumei").set_index("kishumei")["jockey_id"].to_dict()
+
+    all_rows = []
+    for ymd in target_ymds:
+        list_url = f"https://race.netkeiba.com/top/race_list_sub.html?kaisai_date={ymd}"
+        try:
+            req = urllib.request.Request(list_url, headers=headers)
+            html = urllib.request.urlopen(req, timeout=10).read().decode("euc-jp", errors="ignore")
+        except Exception:
+            continue
+
+        nk_rids = sorted(set(re.findall(r"race_id=(\d{12})", html)))
+        for nk_rid in nk_rids:
+            p_code = nk_rid[4:6]
+            if p_code not in [f"{i:02d}" for i in range(1, 11)]:
+                continue
+            r_num = int(nk_rid[10:12])
+            if r_num < 8:
+                continue
+
+            shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_rid}"
+            try:
+                s_html = urllib.request.urlopen(urllib.request.Request(shutuba_url, headers=headers), timeout=10).read().decode("euc-jp", errors="ignore")
+            except Exception:
+                continue
+
+            # レース名・条件判定
+            m_title = re.search(r'<div class="RaceName"[^>]*>(.*?)</div>', s_html, flags=re.S)
+            r_name = re.sub(r"<[^>]+>", "", m_title.group(1)).strip() if m_title else f"{r_num}R"
+            m_data1 = re.search(r'<div class="RaceData01"[^>]*>(.*?)</div>', s_html, flags=re.S)
+            d1_txt = re.sub(r"<[^>]+>", " ", m_data1.group(1)) if m_data1 else ""
+            m_data2 = re.search(r'<div class="RaceData02"[^>]*>(.*?)</div>', s_html, flags=re.S)
+            d2_txt = re.sub(r"<[^>]+>", " ", m_data2.group(1)) if m_data2 else ""
+
+            # 2勝クラス以上判定
+            full_info = r_name + " " + d2_txt
+            if "G1" in s_html or "Icon_GradeType1" in s_html:
+                g_code, c_code = "A", "999"
+            elif "G2" in s_html or "Icon_GradeType2" in s_html:
+                g_code, c_code = "B", "999"
+            elif "G3" in s_html or "Icon_GradeType3" in s_html:
+                g_code, c_code = "C", "999"
+            elif "オープン" in full_info or "リステッド" in full_info or "(L)" in r_name:
+                g_code, c_code = " ", "999"
+            elif "3勝" in full_info or "1600万" in full_info:
+                g_code, c_code = " ", "016"
+            elif "2勝" in full_info or "1000万" in full_info:
+                g_code, c_code = " ", "010"
+            else:
+                continue
+
+            m_dist = re.search(r"(芝|ダ)(\d{4})m", d1_txt)
+            if not m_dist:
+                continue
+            is_turf_str, dist_str = m_dist.group(1), m_dist.group(2)
+            t_code = "11" if is_turf_str == "芝" else "23"
+            m_time = re.search(r"(\d{2}):(\d{2})発走", d1_txt)
+            post_t = f"{m_time.group(1)}{m_time.group(2)}" if m_time else "1500"
+
+            jra_rid = f"{ymd}{nk_rid[4:12]}"
+            trs = re.findall(r'<tr[^>]*class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S)
+            for tr in trs:
+                m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
+                if not m_h:
+                    continue
+                bamei = re.sub(r"<[^>]+>", "", m_h.group(1)).strip()
+                u_info = um_map.get(bamei, {})
+                h_id = u_info.get("horse_id", "")
+                if not h_id:
+                    continue
+
+                # 性齢
+                m_barei = re.search(r'class="Barei[^"]*"[^>]*>(.*?)</td>', tr, flags=re.S)
+                barei_txt = re.sub(r"<[^>]+>", "", m_barei.group(1)).strip() if m_barei else "牡4"
+                sex_c = "2" if "牝" in barei_txt else ("3" if "セ" in barei_txt else u_info.get("sex_code", "1"))
+                m_age = re.search(r"(\d+)", barei_txt)
+                age_i = int(m_age.group(1)) if m_age else 4
+
+                # 斤量
+                tds = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
+                impost_f = 56.0
+                for td_v in tds:
+                    if re.match(r"^(4[8-9]|5[0-9]|6[0-3])\.0$", td_v):
+                        impost_f = float(td_v)
+                        break
+
+                # 騎手
+                m_j = re.search(r'class="Jockey"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
+                j_name = re.sub(r"<[^>]+>", "", m_j.group(1)).strip() if m_j else ""
+                j_id = ks_map.get(j_name, None)
+
+                # 予想オッズ
+                m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
+                pred_odds = np.nan
+                if m_odds:
+                    o_txt = re.sub(r"<[^>]+>", "", m_odds.group(1)).strip()
+                    if re.match(r"^\d+\.\d+$", o_txt):
+                        pred_odds = float(o_txt)
+
+                all_rows.append({
+                    "race_id": jra_rid,
+                    "year": ymd[:4],
+                    "month_day": ymd[4:8],
+                    "place_code": p_code,
+                    "kaisai_day": int(nk_rid[8:10]),
+                    "course_kubun": "A",
+                    "race_num": r_num,
+                    "race_name": r_name,
+                    "distance": int(dist_str),
+                    "track_code": t_code,
+                    "turf_cond": "1",
+                    "dirt_cond": "1",
+                    "weather": "1",
+                    "grade_code": g_code,
+                    "class_code": c_code,
+                    "weight_type": "3",
+                    "head_count": len(trs),
+                    "post_time": post_t,
+                    "horse_id": h_id,
+                    "horse_name": bamei,
+                    "raw_bracket": 0,
+                    "raw_horse_num": 0,
+                    "sex_code": sex_c,
+                    "age": age_i,
+                    "impost": impost_f,
+                    "jockey_id": j_id,
+                    "trainer_id": None,
+                    "horse_weight": np.nan,
+                    "weight_diff": None,
+                    "ijo_kubun_code": "0",
+                    "sire_id": u_info.get("sire_id", "unknown"),
+                    "bms_id": u_info.get("bms_id", "unknown"),
+                    "nk_pred_odds": pred_odds
+                })
+            time.sleep(0.5)
+
+    return pd.DataFrame(all_rows)
+
 with psycopg2.connect(**conn_params) as conn:
     upcoming_df = pd.read_sql(sql_upcoming, conn)
+
+import datetime as _dt
+_today = _dt.date.today()
+_days_to_sat = (5 - _today.weekday()) % 7
+_target_sat = (_today - _dt.timedelta(days=1)) if _today.weekday() == 6 else (_today + _dt.timedelta(days=_days_to_sat))
+_db_max_ymd = (upcoming_df["year"].astype(str) + upcoming_df["month_day"].astype(str).str.zfill(4)).max() if len(upcoming_df) > 0 else "00000000"
+
+if _db_max_ymd < _target_sat.strftime("%Y%m%d"):
+    print(f"   ※DBの最新開催日({_db_max_ymd})が今週末({_target_sat.strftime('%Y%m%d')})より前のため、netkeibaから枠順確定前データ＋予想オッズを取得します...")
+    nk_upcoming = fetch_netkeiba_upcoming_weekend(conn_params)
+    if len(nk_upcoming) > 0:
+        upcoming_df = nk_upcoming
+        print(f"   → netkeibaから今週末の対象 {upcoming_df['race_id'].nunique()}R（{len(upcoming_df)}頭）の仮出馬表・予想オッズを取得完了！")
+else:
+    upcoming_df["nk_pred_odds"] = np.nan
+
 
 if len(upcoming_df) == 0:
     print("エラー: 出馬表データが見つかりませんでした。")
