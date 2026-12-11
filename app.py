@@ -554,7 +554,7 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                 if len(tds) > 1 and tds[1].isdigit():
                     umaban_i = int(tds[1])
                     if 1 <= umaban_i <= 18:
-                        shared_store["draw_dict"][f"{rid}_{hid}"] = umaban_i
+                        shared_store["draw_dict"][f"{rid}_{hid}"] = {"umaban": umaban_i}
                         num_to_hid[(rid, umaban_i)] = hid
                         r_updated = True
 
@@ -718,13 +718,11 @@ def run_ai_prediction(df):
     d["short_race_name"] = d["race_name"].apply(format_short_race_name)
 
     if len(shared_store["draw_dict"]) > 0:
-        new_hnums = d["horse_num"].tolist()
-        has_ocr_draw = [0] * len(d)
-        for i, r in enumerate(d.itertuples()):
-            k = f"{r.race_id}_{r.horse_id}"
-            if k in shared_store["draw_dict"]:
-                info = shared_store["draw_dict"][k]
-                new_hnums[i] = int(info["umaban"])
+        info = shared_store["draw_dict"].get(key)
+        if info is not None:
+            u_val = info["umaban"] if isinstance(info, dict) else info
+            if u_val is not None:
+                new_hnums[i] = int(u_val)
                 has_ocr_draw[i] = 1
         d["horse_num"] = new_hnums
         d["has_ocr_draw"] = has_ocr_draw
