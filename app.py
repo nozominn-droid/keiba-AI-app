@@ -1480,11 +1480,11 @@ elif st.session_state["selected_race_id"] is not None:
         if is_danger_h:
             m_fac = clean_text_jp(row.get("minus_factors") or "")
             if m_fac and m_fac != "nan":
-                factor_line = f'<div class="horse-row-fac" style="color:#991b1b;">－{m_fac}</div>'
+                factor_line = f'<span class="horse-row-fac" style="display:inline; margin-left:8px; font-size:0.82em; color:#991b1b;">－{m_fac}</span>'
         elif int(row.get("AI順位", 99)) == 1 or is_buy:
             p_fac = clean_text_jp(row.get("plus_factors") or "")
             if p_fac and p_fac != "nan":
-                factor_line = f'<div class="horse-row-fac" style="color:#065f46;">＋{p_fac}</div>'
+                factor_line = f'<span class="horse-row-fac" style="display:inline; margin-left:8px; font-size:0.82em; color:#065f46;">＋{p_fac}</span>'
 
         with st.container():
             col_info, col_odds = st.columns([2.5, 1.0], vertical_alignment="center")
