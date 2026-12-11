@@ -1492,8 +1492,7 @@ elif st.session_state["selected_race_id"] is not None:
                 row_html = (
                     f'<div class="{box_cls}">'
                     f'<div class="horse-row-name">{w_badge}<span class="horse-name-text">{h_clean_name}</span>{icon_html}{buy_tag}{danger_tag}</div>'
-                    f'<div class="horse-row-stats">勝<b>{row["AI勝率"]:.1f}%</b>｜複<b>{row["AI複勝率"]:.0f}%</b>｜EV<b>{ev_val:.2f}{ev_mark}</b></div>'
-                    f'{factor_line}'
+                    f'<div class="horse-row-stats">勝<b>{row["AI勝率"]:.1f}%</b>｜複<b>{row["AI複勝率"]:.0f}%</b>｜EV<b>{ev_val:.2f}{ev_mark}</b>{factor_line}</div>'
                     f'</div>'
                 )
                 st.markdown(row_html, unsafe_allow_html=True)
