@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install dependencies
-        run: pip install pandas numpy scikit-learn lightgbm joblib
+        run: pip install pandas numpy scikit-learn lightgbm joblib pyarrow
       - name: Run cloud_prep.py
         run: python cloud_prep.py
       - name: Commit and push updated weekend_features.csv
