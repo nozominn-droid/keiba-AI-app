@@ -718,13 +718,13 @@ def run_ai_prediction(df):
     d["short_race_name"] = d["race_name"].apply(format_short_race_name)
 
     if len(shared_store["draw_dict"]) > 0:
-        _draw_key = f"{d.iloc[idx]['race_id']}_{d.iloc[idx]['horse_id']}"
+        _draw_key = f"{d.iloc[i]['race_id']}_{d.iloc[i]['horse_id']}"
         info = shared_store["draw_dict"].get(_draw_key)
         if info is not None:
             u_val = info["umaban"] if isinstance(info, dict) else info
             if u_val is not None:
-                new_hnums[idx] = int(u_val)
-                has_ocr_draw[idx] = 1
+                new_hnums[i] = int(u_val)
+                has_ocr_draw[i] = 1
         d["horse_num"] = new_hnums
         d["has_ocr_draw"] = has_ocr_draw
 
