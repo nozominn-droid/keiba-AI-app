@@ -605,6 +605,48 @@ def get_shared_store():
     mtime = os.path.getmtime(SHARED_STATE_FILE) if os.path.exists(SHARED_STATE_FILE) else 0.0
     return _get_shared_store_cached(mtime)
 
+
+def _github_sync_load():
+    tok = st.secrets.get("GITHUB_TOKEN") if hasattr(st, "secrets") else os.environ.get("GITHUB_TOKEN")
+    if not tok:
+        return None
+    try:
+        import urllib.request, base64
+        url = "https://api.github.com/repos/nozominn-droid/keiba-AI-app/contents/shared_state_backup.json"
+        req = urllib.request.Request(url, headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=5) as res:
+            data = json.loads(res.read().decode("utf-8"))
+            raw_json = base64.b64decode(data["content"]).decode("utf-8")
+            return json.loads(raw_json)
+    except Exception:
+        return None
+
+def _github_sync_save(serializable_dict):
+    tok = st.secrets.get("GITHUB_TOKEN") if hasattr(st, "secrets") else os.environ.get("GITHUB_TOKEN")
+    if not tok:
+        return
+    try:
+        import urllib.request, base64
+        url = "https://api.github.com/repos/nozominn-droid/keiba-AI-app/contents/shared_state_backup.json"
+        headers = {"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json", "Content-Type": "application/json"}
+        sha = None
+        try:
+            req_get = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req_get, timeout=5) as res:
+                sha = json.loads(res.read().decode("utf-8")).get("sha")
+        except Exception:
+            pass
+        payload = {
+            "message": "Auto-sync odds and track conditions from app",
+            "content": base64.b64encode(json.dumps(serializable_dict, ensure_ascii=False).encode("utf-8")).decode("utf-8")
+        }
+        if sha:
+            payload["sha"] = sha
+        req_put = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="PUT")
+        urllib.request.urlopen(req_put, timeout=5)
+    except Exception:
+        pass
+
 def _build_shared_store():
     store = {
         "odds_dict": {},
@@ -614,6 +656,14 @@ def _build_shared_store():
         "custom_win5": {},
         "sync_version": 0
     }
+    if not os.path.exists(SHARED_STATE_FILE):
+        gh_saved = _github_sync_load()
+        if isinstance(gh_saved, dict):
+            try:
+                with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f_init:
+                    json.dump(gh_saved, f_init, ensure_ascii=False)
+            except Exception:
+                pass
     if os.path.exists(SHARED_STATE_FILE):
         try:
             with open(SHARED_STATE_FILE, "r", encoding="utf-8") as f:
@@ -648,6 +698,7 @@ def save_shared_store():
         }
         with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(serializable, f, ensure_ascii=False)
+        _github_sync_save(serializable)
     except Exception:
         pass
 
