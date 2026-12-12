@@ -94,9 +94,13 @@ def fetch_netkeiba_weekend(past_df):
     target_ymds = [sat.strftime("%Y%m%d"), sun.strftime("%Y%m%d")]
     print(f"対象週末: {target_ymds}")
 
-    p_sorted = past_df.sort_values("race_id", ascending=False)
-    um_sub = p_sorted.drop_duplicates("horse_name")[["horse_name", "horse_id", "sex_code", "sire_id", "bms_id"]]
-    um_map = um_sub.set_index("horse_name").to_dict("index")
+    def norm_hname(s):
+        return re.sub(r"[\s \[\]（）()・･]+", "", unicodedata.normalize("NFKC", str(s))).strip()
+
+    p_sorted = past_df.sort_values("race_id", ascending=False).copy()
+    p_sorted["_h_norm"] = p_sorted["horse_name"].apply(norm_hname)
+    um_sub = p_sorted[p_sorted["_h_norm"] != ""].drop_duplicates("_h_norm")[["_h_norm", "horse_id", "sex_code", "sire_id", "bms_id"]]
+    um_map = um_sub.set_index("_h_norm").to_dict("index")
 
     # 過去DBの重賞実績から「レース名 -> グレード(A:G1, B:G2, C:G3, D:重賞)」辞書を構築
     grade_name_map = {}
@@ -212,7 +216,7 @@ def fetch_netkeiba_weekend(past_df):
                 if not m_h:
                     continue
                 bamei = re.sub(r"<[^>]+>", "", m_h.group(1)).strip()
-                u_info = um_map.get(bamei, {})
+                u_info = um_map.get(norm_hname(bamei), {})
                 h_id = u_info.get("horse_id", f"9999{idx_row:06d}")
 
                 tds = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
