@@ -16,7 +16,7 @@ def clean_text_jp(s):
     if isinstance(s, str):
         for _fk, _fv in JP_FACTOR_LABELS.items():
             s = s.replace(_fk, _fv)
-    """全角スペース・連続空白・改行を単一半角スペースに正規化"""
+    # 全角スペース・連続空白・改行を単一半角スペースに正規化
     if s is None or (isinstance(s, float) and np.isnan(s)):
         return ""
     return re.sub(r"[\s\u3000]+", " ", str(s)).strip()
