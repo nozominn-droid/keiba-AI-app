@@ -1476,6 +1476,8 @@ elif st.session_state["selected_race_id"] is not None:
         ev_mark = "🔥" if ev_val >= min_ev else ""
         buy_tag = '<span class="badge-buy">🎯買い</span>' if is_buy else ""
         danger_tag = '<span class="badge-danger">⚠️危険人気</span>' if is_danger_h else ""
+        is_gold_h = int(row.get("is_golden_horse", 0)) == 1 or str(row.get("黄金ゾーン", "")) == "👑黄金の馬"
+        gold_tag = '<span style="background:#f59e0b;color:#111;font-weight:bold;padding:1px 6px;border-radius:4px;font-size:0.78em;margin-left:4px;">👑黄金の馬</span>' if is_gold_h else ""
         box_cls = "horse-row-box horse-row-buy" if is_buy else "horse-row-box"
         badge_str = get_badge(row)
         icon_html = f'<span class="horse-row-icon">{badge_str}</span>' if badge_str else ""
@@ -1497,7 +1499,7 @@ elif st.session_state["selected_race_id"] is not None:
             with col_info:
                 row_html = (
                     f'<div class="{box_cls}">'
-                    f'<div class="horse-row-name">{w_badge}<span class="horse-name-text">{h_clean_name}</span>{icon_html}{buy_tag}{danger_tag}</div>'
+                    f'<div class="horse-row-name">{w_badge}<span class="horse-name-text">{h_clean_name}</span>{icon_html}{gold_tag}{buy_tag}{danger_tag}</div>'
                     f'<div class="horse-row-stats">勝<b>{row["AI勝率"]:.1f}%</b>｜複<b>{row["AI複勝率"]:.0f}%</b>｜EV<b>{ev_val:.2f}{ev_mark}</b>{factor_line}</div>'
                     f'</div>'
                 )
