@@ -698,7 +698,8 @@ def save_shared_store():
         }
         with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(serializable, f, ensure_ascii=False)
-        _github_sync_save(serializable)
+        import threading
+        threading.Thread(target=_github_sync_save, args=(serializable.copy(),), daemon=True).start()
     except Exception:
         pass
 
