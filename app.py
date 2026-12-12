@@ -574,7 +574,7 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
             pass
 
         # 2) 公式単勝オッズAPIが発売中であれば最新オッズで上書き
-        api_url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=init&output=json"
+        api_url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action=update&output=json"
         req = urllib.request.Request(api_url, headers={"User-Agent": ua, "Referer": shutuba_url})
         try:
             with urllib.request.urlopen(req, timeout=10) as resp:
@@ -1643,7 +1643,7 @@ else:
 
     now_ts = time.time()
     last_fetch_ts = float(shared_store.get("last_nk_fetch_ts", 0.0))
-    cooldown_rem = int(300 - (now_ts - last_fetch_ts))
+    cooldown_rem = int(30 - (now_ts - last_fetch_ts))
     can_fetch_nk = cooldown_rem <= 0
     _wk_ymds = get_target_weekend_ymds_jst()
     _wk_disp = f"{_wk_ymds[0][4:6]}/{_wk_ymds[0][6:]}・{_wk_ymds[1][4:6]}/{_wk_ymds[1][6:]}"
