@@ -856,6 +856,14 @@ def run_ai_prediction(df):
         ""
     )
     d["ymd_label"] = d["month_day"].apply(lambda x: f"{str(x).zfill(4)[:2]}/{str(x).zfill(4)[2:]}")
+    if "grade_code" in d.columns and "class_label" in d.columns:
+        _gc = d["grade_code"].astype(str).str.strip().str.upper()
+        d.loc[_gc.isin(["A", "1"]), "class_label"] = "G1"
+        d.loc[_gc.isin(["B", "2"]), "class_label"] = "G2"
+        d.loc[_gc.isin(["C", "3"]), "class_label"] = "G3"
+    if "short_race_name" in d.columns and "class_label" in d.columns:
+        _rn = d["short_race_name"].astype(str)
+        d.loc[_rn.str.contains("阪神JF|朝日杯|有馬記念|ホープフル|日本ダービー|ジャパンC|天皇賞|宝塚記念|有馬|菊花賞|皐月賞|桜花賞|オークス|安田記念|マイルCS|スプリンターズ|高松宮|大阪杯|フェブラリー|チャンピオンズ|ヴィクトリア|エリザベス|NHKマイル|秋華賞", regex=True, na=False), "class_label"] = "G1"
     return d
 
 def detect_live_track_bias(place_name, ymd_str):
@@ -1810,12 +1818,13 @@ else:
                     d_items.append(f"⚠️危険人気 {int(dg['オッズ人気'])}人気 {int(dg['horse_num'])}番{clean_text_jp(dg['horse_name'])}({dg['オッズ']:.1f}倍)｜{dm_fac}")
                 danger_html = f'<div class="factor-danger">{"<br>".join(d_items)}</div>'
 
+            _top_win_sss = '<span style="background:#f59e0b;color:#111;font-weight:bold;padding:1px 6px;border-radius:4px;font-size:0.78em;margin-left:5px;">👑SSS</span>' if int(top_win.get("is_golden_horse", 0)) == 1 else ""
             home_card_html = (
                 f'<div class="race-card">'
                 f'<div class="race-title"><span class="{badge_cls}">{r0["class_label"]}</span> {pre_badge}{odds_badge}{selected_place}{r0["race_num"]}R {r0["short_race_name"]}{bias_tag_card}{buy_r_badge}</div>'
                 f'<div class="race-sub">{surf}{r0["distance"]}m（{grp_cnt}頭）</div>'
                 f'<div class="race-pick">'
-                f'<div class="pick-line"><span class="pick-label">🏆 勝率1位:</span>{w_badge}<span class="pick-horse">{clean_text_jp(top_win["horse_name"])}</span><span class="pick-pct">({top_win["AI勝率"]:.1f}%)</span></div>'
+                f'<div class="pick-line"><span class="pick-label">🏆 勝率1位:</span>{w_badge}<span class="pick-horse">{clean_text_jp(top_win["horse_name"])}</span><span class="pick-pct">({top_win["AI勝率"]:.1f}%)</span>{_top_win_sss}</div>'
                 f'<div class="pick-line"><span class="pick-label">🛡️ 複勝軸:</span>{p_badge}<span class="pick-horse">{clean_text_jp(top_plc["horse_name"])}</span><span class="pick-pct">({top_plc["AI複勝率"]:.0f}%)</span></div>'
                 f'</div>'
                 f'{p_fac_html}{danger_html}'
