@@ -799,7 +799,7 @@ def run_ai_prediction(df):
     if "is_golden_horse" in d.columns:
         d.loc[d["is_golden_horse"] == 1, "黄金ゾーン"] = "👑黄金の馬"
     d["危険人気"] = np.where(
-        (d["has_custom_odds"] == 1) & (d["オッズ人気"] <= 5) & (d["期待値"] <= 0.65) & (d["AI順位"] >= 6),
+        (d["オッズ人気"] <= 3) & ((d["AI順位"] >= 10) | (d["勝率(%)"] < 5.0)),
         "⚠️危険人気",
         ""
     )
@@ -1065,7 +1065,7 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
             rev_all["is_buy_mark"] = (_g_mask & (_g_rk <= 2)).astype(int)
             rev_all["odds_pop_rev"] = rev_all.groupby("race_id")["actual_odds"].rank(ascending=True, method="min")
             rev_all["is_danger_pop"] = (
-                (rev_all["odds_pop_rev"] <= 5) & (rev_all["init_ev"] <= 0.65) & (rev_all["rk_total"] >= 6)
+                (rev_all["odds_pop_rev"] <= 3) & ((rev_all["rk_total"] >= 10) | (rev_all["init_win_rate"] < 5.0))
             ).astype(int)
 
             def calc_buymark_stats(df_sub):
@@ -1207,7 +1207,7 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
                 f'<div class="bet-box-title">📅 {sel_rev_ymd} 開催サマリー（全{d_races}R）</div>'
                 f'<div class="bet-line">・AI勝率1位: {d_t1_win}/{d_races}勝（単回収 {d_t1_roi:.0f}%）｜3着内 {d_t1_plc}/{d_races}頭（{d_t1_plc/max(d_races,1)*100:.0f}%）</div>'
                 f'<div class="bet-line">・🎯買い目印: {d_bm["t_races"]}R/{d_bm["w_bets"]}頭 → 単{d_bm["w_roi"]:.0f}% / 複{d_bm["p_roi"]:.0f}% / ワイド{d_bm["wd_roi"]:.0f}%（計{d_bm["tot_roi"]:.0f}%）</div>'
-                f'<div class="bet-line">・⚠️危険人気(1〜5人気): {len(d_danger)}頭中 {d_danger_miss}頭着外（着外率 {d_danger_miss/max(len(d_danger),1)*100:.0f}%）</div>'
+                f'<div class="bet-line">・⚠️危険人気(1〜3人気): {len(d_danger)}頭中 {d_danger_miss}頭着外（着外率 {d_danger_miss/max(len(d_danger),1)*100:.0f}%）</div>'
                 f'</div>'
             )
             st.markdown(sum_html, unsafe_allow_html=True)
@@ -1464,7 +1464,7 @@ elif st.session_state["selected_race_id"] is not None:
         if p >= 30.0: return "💎"
         return ""
 
-    st.caption("凡例: 🥇鉄板 🛡️軸 ⚡一発 💎穴 🎯買い(勝率10%↑ & EV1.20↑) ⚠️危険人気(1〜5人気・EV0.65↓・AI6位↓)")
+    st.caption("凡例: 🥇鉄板 🛡️軸 ⚡一発 💎穴 🎯買い(勝率10%↑ & EV1.20↑) ⚠️危険人気(1〜3人気・AI10位↓ or 勝率5%未満)")
 
     for idx, row in race_df.iterrows():
         h_id = str(row["horse_id"])
