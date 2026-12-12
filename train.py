@@ -564,6 +564,7 @@ if __name__ == "__main__":
         "rel_hybrid_cond", "rel_hybrid_dist", "rel_hybrid_place",
         "rel_hybrid_oneturn", "rel_hybrid_straight_type"
     ]
+    feature_cols_v50 = [c for c in feature_cols_v50 if "pace" not in c.lower()]  # pace_filtered_v5
 
     # 3階層優先度（feature_weights）:
     # 【第1階層】同時期基準時計レベル & スピード指数 (weight = 2.0)
