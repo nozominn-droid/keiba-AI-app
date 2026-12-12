@@ -799,7 +799,7 @@ def run_ai_prediction(df):
     if "is_golden_horse" in d.columns:
         d.loc[d["is_golden_horse"] == 1, "黄金ゾーン"] = "👑黄金の馬"
     d["危険人気"] = np.where(
-        (d["オッズ人気"] <= 3) & ((d["AI順位"] >= 10) | (d["勝率(%)"] < 5.0)),
+        (d["has_custom_odds"] == 1) & (d["オッズ人気"] <= 3) & ((d["AI順位"] >= 10) | (d["勝率(%)"] < 5.0)),
         "⚠️危険人気",
         ""
     )
