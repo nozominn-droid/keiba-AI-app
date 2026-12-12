@@ -796,6 +796,8 @@ def run_ai_prediction(df):
     _gold_mask = (d["AI勝率"] >= 10.0) & (d["期待値"] >= 1.20) & (d["オッズ"] <= 60.0)
     _ev_rank_in_cand = d.where(_gold_mask).groupby("race_id")["期待値"].rank(ascending=False, method="first")
     d["黄金ゾーン"] = np.where(_gold_mask & (_ev_rank_in_cand <= 2), "🎯買い", "")
+    if "is_golden_horse" in d.columns:
+        d.loc[d["is_golden_horse"] == 1, "黄金ゾーン"] = "👑黄金の馬"
     d["危険人気"] = np.where(
         (d["has_custom_odds"] == 1) & (d["オッズ人気"] <= 5) & (d["期待値"] <= 0.65) & (d["AI順位"] >= 6),
         "⚠️危険人気",
@@ -1127,7 +1129,6 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
                 ("🤖 総合値(AI1位)", "rk_total"),
                 ("⚡ スピード指数", "rk_speed"),
                 ("🏔️ コース適性", "rk_course"),
-                ("🔄 レース展開", "rk_pace"),
                 ("🔥 レースレベル", "rk_level"),
                 ("🧬 血統", "rk_blood"),
             ]
