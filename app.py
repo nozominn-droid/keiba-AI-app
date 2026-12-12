@@ -1465,7 +1465,7 @@ elif st.session_state["selected_race_id"] is not None:
         if p >= 30.0: return "💎"
         return ""
 
-    st.caption("凡例: 🥇鉄板 🛡️軸 ⚡一発 💎穴 🎯買い(勝率10%↑ & EV1.20↑) ⚠️危険人気(1〜3人気・AI10位↓ or 勝率5%未満)")
+    st.caption("凡例: 👑SSS(三冠1位) 🎯買い(勝率10%↑ & EV1.20↑) ⚠️危険人気(1〜3人気・AI10位↓ or 勝率5%未満)")
 
     for idx, row in race_df.iterrows():
         h_id = str(row["horse_id"])
@@ -1477,8 +1477,8 @@ elif st.session_state["selected_race_id"] is not None:
         ev_mark = "🔥" if ev_val >= min_ev else ""
         buy_tag = '<span class="badge-buy">🎯買い</span>' if is_buy else ""
         danger_tag = '<span class="badge-danger">⚠️危険人気</span>' if is_danger_h else ""
-        is_gold_h = int(row.get("is_golden_horse", 0)) == 1 or str(row.get("黄金ゾーン", "")) == "👑黄金の馬"
-        gold_tag = '<span style="background:#f59e0b;color:#111;font-weight:bold;padding:1px 6px;border-radius:4px;font-size:0.78em;margin-left:4px;">👑黄金の馬</span>' if is_gold_h else ""
+        is_gold_h = int(row.get("is_golden_horse", 0)) == 1 or str(row.get("黄金ゾーン", "")) == "👑SSS"
+        gold_tag = '<span style="background:#f59e0b;color:#111;font-weight:bold;padding:1px 6px;border-radius:4px;font-size:0.78em;margin-left:4px;">👑SSS</span>' if is_gold_h else ""
         box_cls = "horse-row-box horse-row-buy" if is_buy else "horse-row-box"
         badge_str = get_badge(row)
         icon_html = f'<span class="horse-row-icon">{badge_str}</span>' if badge_str else ""
@@ -1833,7 +1833,7 @@ else:
             strong_axis_cnt = sum(1 for x in w5_top1_rates if x >= 22.0)
 
             if strong_axis_cnt >= 2 and (w5_gold_cnt >= 2 or w5_danger_cnt >= 2):
-                st.markdown(f'<div class="go-banner-fire">🔥 WIN5 GOサイン！｜鉄板軸 {strong_axis_cnt}R ＋ 黄金EV {w5_gold_cnt}頭・危険人気 {w5_danger_cnt}頭（勝負度: 高）</div>', unsafe_allow_html=True)
+                st.markdown(f'<div class="go-banner-fire">🔥 WIN5 GOサイン！｜AI1位軸 {strong_axis_cnt}R ＋ 黄金EV {w5_gold_cnt}頭・危険人気 {w5_danger_cnt}頭（勝負度: 高）</div>', unsafe_allow_html=True)
             elif avg_t1 >= 16.0 or w5_gold_cnt >= 2:
                 st.markdown(f'<div class="go-banner-std">⚖️ WIN5 標準開催｜AI1位平均勝率 {avg_t1:.1f}%・黄金EV {w5_gold_cnt}頭（絞り込み推奨）</div>', unsafe_allow_html=True)
             else:
