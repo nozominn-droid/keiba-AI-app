@@ -1704,6 +1704,7 @@ else:
             save_shared_store()
         if r_cnt > 0 or h_cnt > 0:
             st.toast(f"{_wk_disp} の {r_cnt}レース分の枠順・最新オッズを更新しました！", icon="✅")
+            st.rerun()
         else:
             st.warning("⚠️ データを取得できませんでした（発売前または通信制限）。")
         st.rerun()
