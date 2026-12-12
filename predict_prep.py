@@ -1,3 +1,10 @@
+
+JP_FACTOR_LABELS = {'rel_hybrid_oneturn': 'ワンターン適性', 'rel_hybrid_straight_type': '直線タイプ適性', 'rel_hybrid_cond': '馬場適性', 'rel_hybrid_dist': '距離適性', 'rel_hybrid_place': 'コース適性', 'rel_jockey_wr': '騎手勝率優位', 'rel_avg3_speed': '近3走平均指数', 'rel_max3_speed': '近3走最高指数', 'rel_peak5_speed': '近5走ピーク指数', 'rel_surf_speed': '芝ダ適性指数', 'rel_clean_spd': '安定スピード指数', 'rel_adj_td': '補正タイム差優位', 'rel_best_adj_td': 'ベスト補正タイム差', 'rel_content_td': '内容評価タイム差', 'rel_min3_content_td': '近3走最高内容差', 'rel_avg3_period_lvl': '近3走レースレベル', 'rel_max3_period_lvl': '近3走最高レベル', 'rel_true_lvl': '実質レースレベル', 'rel_impost': '斤量有利', 'rel_sire_cond': '父馬場適性', 'horse_hybrid_oneturn': 'ワンターン実績', 'horse_hybrid_straight_type': '直線適性実績', 'horse_hybrid_cond': '馬場実績', 'horse_hybrid_dist': '距離実績', 'horse_hybrid_place': 'コース実績', 'horse_kire_score': '切れ味指数', 'horse_turn_speed': 'コーナー適性', 'horse_slope_speed': '坂適性', 'pace_fit_slow_kire': 'スロー瞬発力適性', 'pace_fit_slow_front': 'スロー先行力', 'senchoku_outer_score': '千直外枠適性', 'jockey_upgrade_diff': '騎手強化', 'class_proven_gap': '現級実績余裕', 'unlucky_gap': '前走不利見直し', 'avg3_unlucky': '近走不利見直し', 'pace_disadv_score': '前走展開不利', 'prev1_pace_disadv': '前走展開不利', 'dist_cut_plus': '距離短縮プラス', 'dist_ext_minus': '距離延長リスク', 'heavy_impost_jump': '斤量増リスク', 'dirt_inner_sand_risk': 'ダート内枠砂被りリスク', 'recent3_big_loss_cnt': '近3走大敗歴', 'layoff_spell': '休み明け', 'surface_change': '芝ダ替わり'}
+def _tr_factor_str(s):
+    if not isinstance(s, str): return s
+    for k, v in JP_FACTOR_LABELS.items():
+        s = s.replace(k, v)
+    return s
 import pandas as pd
 import numpy as np
 import psycopg2

@@ -10,7 +10,12 @@ from datetime import datetime, timezone, timedelta
 from PIL import Image
 from google import genai
 
+
+JP_FACTOR_LABELS = {'rel_hybrid_oneturn': 'ワンターン適性', 'rel_hybrid_straight_type': '直線タイプ適性', 'rel_hybrid_cond': '馬場適性', 'rel_hybrid_dist': '距離適性', 'rel_hybrid_place': 'コース適性', 'rel_jockey_wr': '騎手勝率優位', 'rel_avg3_speed': '近3走平均指数', 'rel_max3_speed': '近3走最高指数', 'rel_peak5_speed': '近5走ピーク指数', 'rel_surf_speed': '芝ダ適性指数', 'rel_clean_spd': '安定スピード指数', 'rel_adj_td': '補正タイム差優位', 'rel_best_adj_td': 'ベスト補正タイム差', 'rel_content_td': '内容評価タイム差', 'rel_min3_content_td': '近3走最高内容差', 'rel_avg3_period_lvl': '近3走レースレベル', 'rel_max3_period_lvl': '近3走最高レベル', 'rel_true_lvl': '実質レースレベル', 'rel_impost': '斤量有利', 'rel_sire_cond': '父馬場適性', 'horse_hybrid_oneturn': 'ワンターン実績', 'horse_hybrid_straight_type': '直線適性実績', 'horse_hybrid_cond': '馬場実績', 'horse_hybrid_dist': '距離実績', 'horse_hybrid_place': 'コース実績', 'horse_kire_score': '切れ味指数', 'horse_turn_speed': 'コーナー適性', 'horse_slope_speed': '坂適性', 'pace_fit_slow_kire': 'スロー瞬発力適性', 'pace_fit_slow_front': 'スロー先行力', 'senchoku_outer_score': '千直外枠適性', 'jockey_upgrade_diff': '騎手強化', 'class_proven_gap': '現級実績余裕', 'unlucky_gap': '前走不利見直し', 'avg3_unlucky': '近走不利見直し', 'pace_disadv_score': '前走展開不利', 'prev1_pace_disadv': '前走展開不利', 'dist_cut_plus': '距離短縮プラス', 'dist_ext_minus': '距離延長リスク', 'heavy_impost_jump': '斤量増リスク', 'dirt_inner_sand_risk': 'ダート内枠砂被りリスク', 'recent3_big_loss_cnt': '近3走大敗歴', 'layoff_spell': '休み明け', 'surface_change': '芝ダ替わり'}
 def clean_text_jp(s):
+    if isinstance(text, str):
+        for _fk, _fv in JP_FACTOR_LABELS.items():
+            text = text.replace(_fk, _fv)
     """全角スペース・連続空白・改行を単一半角スペースに正規化"""
     if s is None or (isinstance(s, float) and np.isnan(s)):
         return ""
@@ -1838,8 +1843,7 @@ else:
             )
 
             any_w5_pre = (win5_df["is_pre_draw"] == 1).any()
-            total_tickets = 1
-            form_rows_html = []
+            w5_entries = []
             for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
                 r0 = grp.iloc[0]
                 r_pre = int(r0["is_pre_draw"]) == 1
@@ -1852,12 +1856,32 @@ else:
                         gold_rows = grp[grp["黄金ゾーン"] == "🎯買い"].sort_values("期待値", ascending=False)
                         picks = pd.concat([sorted_g.head(2), gold_rows]).drop_duplicates("horse_id").head(3)
                 elif "バランス" in w5_mode:
-                    pick_n = min(1 if top1_p >= 28.0 else (2 if top1_p >= 18.0 else 3), len(sorted_g))
+                    pick_n = min(1 if top1_p >= 24.0 else (2 if top1_p >= 15.0 else 3), len(sorted_g))
                     picks = sorted_g.head(pick_n)
                 else:
-                    pick_n = min(1 if top1_p >= 24.0 else (2 if top1_p >= 16.0 else 3), len(sorted_g))
+                    pick_n = min(1 if top1_p >= 20.0 else 2, len(sorted_g))
                     picks = sorted_g.head(pick_n)
+                w5_entries.append({"idx": idx_w, "r0": r0, "r_pre": r_pre, "top1_p": top1_p, "picks": picks})
 
+            # モード別点数上限キャップ（超厳選=12点以内、バランス強弱=24点以内、黄金EV=24点以内）
+            max_w5_tickets = 12 if "超厳選" in w5_mode else 24
+            while len(w5_entries) == 5:
+                cur_t = 1
+                for ent in w5_entries:
+                    cur_t *= max(1, len(ent["picks"]))
+                if cur_t <= max_w5_tickets:
+                    break
+                cands_idx = [i for i, ent in enumerate(w5_entries) if len(ent["picks"]) > 1]
+                if not cands_idx:
+                    break
+                # 1位勝率が高い（＝1頭軸にしやすい）レースから順に末尾1頭を削る
+                best_drop = max(cands_idx, key=lambda i: (len(w5_entries[i]["picks"]), w5_entries[i]["top1_p"]))
+                w5_entries[best_drop]["picks"] = w5_entries[best_drop]["picks"].iloc[:-1]
+
+            total_tickets = 1
+            form_rows_html = []
+            for ent in w5_entries:
+                idx_w, r0, r_pre, picks = ent["idx"], ent["r0"], ent["r_pre"], ent["picks"]
                 pick_n = len(picks)
                 total_tickets *= pick_n
                 if r_pre:
