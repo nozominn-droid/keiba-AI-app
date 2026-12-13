@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 import lightgbm as lgb
 from sklearn.isotonic import IsotonicRegression
+from sklearn.linear_model import LogisticRegression
 import joblib
 import warnings
 warnings.filterwarnings("ignore")
@@ -643,8 +644,12 @@ if __name__ == "__main__":
     )
     iter_w = max(150, int(probe_win.best_iteration_ * 1.1))
 
+    _va_raw_w = probe_win.predict_proba(sub_va[feature_cols_v50])[:, 1]
     iso_cal = IsotonicRegression(y_min=0.001, y_max=0.95, out_of_bounds="clip")
-    iso_cal.fit(probe_win.predict_proba(sub_va[feature_cols_v50])[:, 1], sub_va["target_win"])
+    iso_cal.fit(_va_raw_w, sub_va["target_win"])
+
+    platt_win = LogisticRegression()
+    platt_win.fit(_va_raw_w.reshape(-1, 1), sub_va["target_win"])
 
     probe_plc = lgb.LGBMClassifier(**lgb_params, n_estimators=1500)
     probe_plc.fit(
@@ -663,10 +668,22 @@ if __name__ == "__main__":
     m_plc_prod = lgb.LGBMClassifier(**lgb_params, n_estimators=iter_p)
     m_plc_prod.fit(df_feat[feature_cols_v50], df_feat["target_place"], sample_weight=df_feat["sample_weight"])
 
+    print("4.5 LambdaRank（着順順位学習）モデルをフル学習中...")
+    _rank_params = {k: v for k, v in lgb_params.items() if k not in ["objective", "metric"]}
+    _rank_params["objective"] = "lambdarank"
+    _df_rk = df_feat.sort_values("race_id")
+    _y_rel = np.where(_df_rk["rank"] == 1, 3, np.where(_df_rk["rank"] == 2, 2, np.where(_df_rk["rank"] == 3, 1, 0)))
+    _rk_groups = _df_rk.groupby("race_id", sort=False).size().values
+
+    m_ranker_prod = lgb.LGBMRanker(**_rank_params, n_estimators=iter_w)
+    m_ranker_prod.fit(_df_rk[feature_cols_v50], _y_rel, group=_rk_groups)
+
     artifacts = {
         "model_win": m_win_prod,
         "model_place": m_plc_prod,
         "iso_cal": iso_cal,
+        "platt_win": platt_win,
+        "ranker_win": m_ranker_prod,
         "feature_cols": feature_cols_v50,
         "ref_stats": ref_stats,
         "cat_dtypes": {c: df_feat[c].dtype for c in cat_cols}

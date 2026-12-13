@@ -474,6 +474,8 @@ if "is_pre_draw" not in df_raw.columns:
 model_win = artifacts["model_win"]
 model_place = artifacts["model_place"]
 iso_cal = artifacts.get("iso_cal")
+platt_win = artifacts.get("platt_win")
+ranker_win = artifacts.get("ranker_win")
 feature_cols = artifacts["feature_cols"]
 cat_dtypes = artifacts["cat_dtypes"]
 
@@ -771,9 +773,25 @@ def run_ai_prediction(df):
         else:
             X[col] = pd.to_numeric(X[col], errors="coerce").astype(float)
 
-    raw_w = model_win.predict_proba(X)[:, 1]
+    raw_w_base = model_win.predict_proba(X)[:, 1]
     if iso_cal is not None:
-        raw_w = iso_cal.transform(raw_w)
+        _p_iso = iso_cal.transform(raw_w_base)
+    else:
+        _p_iso = raw_w_base
+    if platt_win is not None:
+        _p_platt = platt_win.predict_proba(raw_w_base.reshape(-1, 1))[:, 1]
+        _p_blend = 0.5 * _p_iso + 0.5 * _p_platt
+    else:
+        _p_blend = _p_iso
+    if ranker_win is not None:
+        _rk_raw = pd.Series(ranker_win.predict(X), index=d.index)
+        _rk_exp = np.exp(_rk_raw - _rk_raw.groupby(d["race_id"]).transform("max"))
+        _p_blend_s = pd.Series(_p_blend, index=d.index)
+        _n_blend = _p_blend_s / _p_blend_s.groupby(d["race_id"]).transform("sum").replace(0, 1)
+        _n_rank = _rk_exp / _rk_exp.groupby(d["race_id"]).transform("sum").replace(0, 1)
+        raw_w = (0.40 * _n_blend + 0.60 * _n_rank).values
+    else:
+        raw_w = _p_blend
     d["raw_win"] = raw_w
     d["raw_place"] = model_place.predict_proba(X)[:, 1]
 
