@@ -794,7 +794,8 @@ def run_ai_prediction(df):
     d["has_custom_odds"] = [x[0] for x in _resolved]
     d["オッズ"] = [x[1] for x in _resolved]
     d["期待値"] = (d["AI勝率"] / 100.0) * d["オッズ"]
-    d["AI順位"] = d.groupby("race_id")["AI勝率"].rank(ascending=False, method="first")
+    _tie_bonus = d["raw_win"] * 1e-5 - pd.to_numeric(d.get("rk_speed", 99), errors="coerce").fillna(99) * 1e-7
+    d["AI順位"] = (d["AI勝率"] + _tie_bonus).groupby(d["race_id"]).rank(ascending=False, method="first")
     d["オッズ人気"] = d.groupby("race_id")["オッズ"].rank(ascending=True, method="min")
     _gold_mask = (d["AI勝率"] >= 10.0) & (d["期待値"] >= 1.20) & (d["オッズ"] <= 60.0)
     _ev_rank_in_cand = d.where(_gold_mask).groupby("race_id")["期待値"].rank(ascending=False, method="first")
@@ -1162,11 +1163,12 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
             bm = calc_buymark_stats(rev_df)
             st.markdown("#### 🎯 買い目印（勝率10%↑ & EV1.20↑）成績")
             st.caption(f"対象: **{bm['t_races']}R / 計{bm['w_bets']}頭**（見送り除外・最大2頭＋AI1位軸ワイド）")
+            _pw_bets = bm["w_bets"] + bm["wd_bets"]
+            _pw_roi = ((bm["p_roi"] * bm["w_bets"] + bm["wd_roi"] * bm["wd_bets"]) / max(_pw_bets, 1))
             bm_rows = [
-                ["単勝(買い目印)", f"{bm['w_bets']}点", f"{bm['w_hit_r']:.1f}%", f"<b>{bm['w_roi']:.0f}%</b>"],
                 ["複勝(買い目印)", f"{bm['w_bets']}点", f"{bm['p_hit_r']:.1f}%", f"<b>{bm['p_roi']:.0f}%</b>"],
                 ["ワイド(AI1位軸)", f"{bm['wd_bets']}点", f"{bm['wd_hit_r']:.1f}%", f"<b>{bm['wd_roi']:.0f}%</b>"],
-                ["3券種 合算計", f"{bm['w_bets']*2 + bm['wd_bets']}点", "-", f"<b>{bm['tot_roi']:.0f}%</b>"],
+                ["2券種 合算計(単勝除外)", f"{_pw_bets}点", "-", f"<b>{_pw_roi:.0f}%</b>"],
             ]
             st.markdown(render_html_table(["券種", "点数", "的中率", "回収率"], bm_rows), unsafe_allow_html=True)
 
