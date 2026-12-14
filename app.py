@@ -542,11 +542,15 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
         nk_id = _to_nk_race_id(rid)
         r_updated = False
 
-        # 1) まず出馬表ページから確定枠順（馬番）と予想オッズを取得
+        # 1) まず出馬表ページから確定枠順（馬番）と予想オッズを取得（EUC-JP/UTF-8両対応）
         shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
         try:
             s_req = urllib.request.Request(shutuba_url, headers={"User-Agent": ua})
-            s_html = urllib.request.urlopen(s_req, timeout=10).read().decode("utf-8", errors="ignore")
+            s_raw = urllib.request.urlopen(s_req, timeout=10).read()
+            s_html = s_raw.decode("euc-jp", errors="ignore")
+            if "HorseList" not in s_html:
+                s_html = s_raw.decode("utf-8", errors="ignore")
+
             for tr in re.findall(r'<tr[^>]*class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S):
                 m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
                 if not m_h:
@@ -556,7 +560,7 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                 if not hid:
                     continue
 
-                tds = [re.sub(r"<[^>]+>", "", x).strip() for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
+                tds = [re.sub(r"\s+", "", re.sub(r"<[^>]+>", "", x)) for x in re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S)]
                 if len(tds) > 1 and tds[1].isdigit():
                     umaban_i = int(tds[1])
                     if 1 <= umaban_i <= 18:
@@ -564,13 +568,23 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                         num_to_hid[(rid, umaban_i)] = hid
                         r_updated = True
 
+                # 予想オッズ・確定オッズの抽出（id="odds-..." または オッズ/人気セル内の小数）
+                pred_val = None
                 m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
                 if m_odds:
-                    o_txt = re.sub(r"<[^>]+>", "", m_odds.group(1)).strip()
+                    o_txt = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m_odds.group(1)))
                     if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
-                        shared_store["odds_dict"][f"{rid}_{hid}"] = float(o_txt)
-                        updated_horses += 1
-                        r_updated = True
+                        pred_val = float(o_txt)
+                if pred_val is None:
+                    for cell_txt in tds[7:12]:
+                        m_num = re.search(r"(\d+\.\d+)", cell_txt)
+                        if m_num and 1.0 <= float(m_num.group(1)) <= 999.9:
+                            pred_val = float(m_num.group(1))
+                            break
+                if pred_val is not None:
+                    shared_store["odds_dict"][f"{rid}_{hid}"] = pred_val
+                    updated_horses += 1
+                    r_updated = True
         except Exception:
             pass
 
