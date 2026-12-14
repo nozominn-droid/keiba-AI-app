@@ -349,7 +349,21 @@ def main():
             X[col] = pd.to_numeric(X[col], errors="coerce").astype(float)
 
     raw_win_prob = artifacts["model_win"].predict_proba(X)[:, 1]
-    raw_win = artifacts["iso_cal"].transform(raw_win_prob) if artifacts.get("iso_cal") is not None else raw_win_prob
+    _p_iso = artifacts["iso_cal"].transform(raw_win_prob) if artifacts.get("iso_cal") is not None else raw_win_prob
+    if artifacts.get("platt_win") is not None:
+        _p_platt = artifacts["platt_win"].predict_proba(raw_win_prob.reshape(-1, 1))[:, 1]
+        _p_blend = 0.5 * _p_iso + 0.5 * _p_platt
+    else:
+        _p_blend = _p_iso
+    if artifacts.get("ranker_win") is not None:
+        _rk_raw = pd.Series(artifacts["ranker_win"].predict(X), index=final_up.index)
+        _rk_exp = np.exp(_rk_raw - _rk_raw.groupby(final_up["race_id"]).transform("max"))
+        _p_blend_s = pd.Series(_p_blend, index=final_up.index)
+        _n_blend = _p_blend_s / _p_blend_s.groupby(final_up["race_id"]).transform("sum").replace(0, 1)
+        _n_rank = _rk_exp / _rk_exp.groupby(final_up["race_id"]).transform("sum").replace(0, 1)
+        raw_win = (0.40 * _n_blend + 0.60 * _n_rank).values
+    else:
+        raw_win = _p_blend
     raw_place = artifacts["model_place"].predict_proba(X)[:, 1]
 
     final_up["raw_win"] = raw_win
