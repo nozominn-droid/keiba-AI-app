@@ -488,13 +488,12 @@ def _to_nk_race_id(jra_rid: str) -> str:
 def get_target_weekend_ymds_jst() -> list[str]:
     import datetime
     jst = datetime.timezone(datetime.timedelta(hours=9))
-    today = datetime.datetime.now(jst).date()
-    if today.weekday() == 6:  # 日曜なら前日土曜＋当日日曜
-        sat = today - datetime.timedelta(days=1)
-        sun = today
-    else:  # 月〜土曜ならその週の土曜＋日曜
-        sat = today + datetime.timedelta(days=(5 - today.weekday()) % 7)
-        sun = sat + datetime.timedelta(days=1)
+    now = datetime.datetime.now(jst)
+    wd = now.weekday()  # 0:月, 1:火, 2:水, 3:木, 4:金, 5:土, 6:日
+    # 月(0)〜土(5)は今週の土曜日、日(6)は前日の土曜日を基準にする
+    days_to_sat = (5 - wd) if wd <= 5 else -1
+    sat = now + datetime.timedelta(days=days_to_sat)
+    sun = sat + datetime.timedelta(days=1)
     return [sat.strftime("%Y%m%d"), sun.strftime("%Y%m%d")]
 
 def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: pd.DataFrame | None = None) -> tuple[int, int]:
