@@ -1567,7 +1567,7 @@ elif st.session_state["selected_race_id"] is not None:
                     value=cur_odds,
                     step=0.1,
                     format="%.1f",
-                    key=f"num_odds_{rid}_{h_id}_{sort_mode}_v{sync_ver}",
+                    key=f"num_odds_{rid}_{h_id}_{sort_mode}_v{sync_ver}_{cur_odds}",
                     label_visibility="collapsed"
                 )
                 if abs(new_odds - cur_odds) > 0.01:
