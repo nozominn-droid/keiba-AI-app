@@ -526,7 +526,8 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
     for _, r in target_df.iterrows():
         rid_s = str(r["race_id"])
         hid_s = str(r["horse_id"])
-        if pd.notna(r.get("horse_num")) and int(r["horse_num"]) > 0:
+        # 枠順確定済み(is_pre_draw == 0)のときだけ馬番を登録する（仮連番を混ぜない）
+        if int(r.get("is_pre_draw", 0)) == 0 and pd.notna(r.get("horse_num")) and int(r["horse_num"]) > 0:
             num_to_hid[(rid_s, int(r["horse_num"]))] = hid_s
         hname_s = re.sub(r"\s+", "", str(r.get("horse_name", "")))
         if hname_s:
