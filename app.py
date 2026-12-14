@@ -1468,7 +1468,7 @@ elif st.session_state["selected_race_id"] is not None:
 
     api_key = get_api_key()
 
-    with st.expander("📸 出馬表・オッズ画像から枠順＆オッズ自動入力", expanded=is_pre):
+    with st.expander("📸 出馬表・オッズ画像から枠順＆オッズ自動入力", expanded=False):
         if not api_key:
             st.warning("SecretsにGEMINI_API_KEYを設定すると利用できます。")
         else:
