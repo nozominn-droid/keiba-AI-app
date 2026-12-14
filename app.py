@@ -536,15 +536,16 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
     updated_races = 0
     updated_horses = 0
 
+    debug_sample = []
     for idx, rid in enumerate(rids):
         if idx > 0:
             time.sleep(random.uniform(0.8, 1.5))
         nk_id = _to_nk_race_id(rid)
         r_updated = False
 
-        # 1) 出馬表ページから確定枠順（馬番）と、もしHTML内に生オッズがあれば取得
         shutuba_url = f"https://race.netkeiba.com/race/shutuba.html?race_id={nk_id}"
         idx_to_hid = {}
+        hid_to_name = {}
         try:
             s_req = urllib.request.Request(shutuba_url, headers={"User-Agent": ua})
             s_raw = urllib.request.urlopen(s_req, timeout=10).read()
@@ -563,8 +564,8 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                 hid = name_to_hid.get((rid, bamei))
                 if not hid:
                     continue
+                hid_to_name[hid] = bamei
 
-                # tr_01 などの行IDを horse_id と紐づけ
                 m_trid = re.search(r'id="tr_(\d+)"', tr_tag)
                 if m_trid:
                     idx_to_hid[int(m_trid.group(1))] = hid
@@ -577,19 +578,21 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                         num_to_hid[(rid, umaban_i)] = hid
                         r_updated = True
 
-                # 予想オッズセル（class="Popular" または class="Odds"）内にある数値のみ取得（他の列は絶対に見ない）
                 m_pop = re.search(r'<td[^>]*class="[^"]*(?:Popular|Odds)[^"]*"[^>]*>(.*?)</td>', tr_body, flags=re.S)
                 if m_pop:
                     pop_txt = re.sub(r"<[^>]+>", "", m_pop.group(1)).strip()
                     m_num = re.search(r"(\d+\.\d+)", pop_txt)
                     if m_num and 1.0 <= float(m_num.group(1)) <= 999.9:
-                        shared_store["odds_dict"][f"{rid}_{hid}"] = float(m_num.group(1))
+                        val = float(m_num.group(1))
+                        shared_store["odds_dict"][f"{rid}_{hid}"] = val
                         updated_horses += 1
                         r_updated = True
-        except Exception:
-            pass
+                        if len(debug_sample) < 3:
+                            debug_sample.append(f"HTML:{bamei}={val}")
+        except Exception as e:
+            if len(debug_sample) < 2:
+                debug_sample.append(f"HTML_ERR:{type(e).__name__}")
 
-        # 2) 公式オッズAPI（発売中＝update / 発売前予想オッズ＝init）から取得
         for act in ["update", "init"]:
             api_url = f"https://race.netkeiba.com/api/api_get_jra_odds.html?race_id={nk_id}&type=1&action={act}&output=json"
             req = urllib.request.Request(api_url, headers={"User-Agent": ua, "Referer": shutuba_url})
@@ -602,20 +605,23 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                         if key_str.isdigit() and isinstance(vals, list) and len(vals) > 0:
                             val = float(vals[0])
                             k_int = int(key_str)
-                            # 枠順確定後は馬番(num_to_hid)、枠順確定前は行ID(idx_to_hid)で馬を特定
                             hid = num_to_hid.get((rid, k_int)) or idx_to_hid.get(k_int)
                             if val >= 1.0 and hid:
                                 shared_store["odds_dict"][f"{rid}_{hid}"] = val
                                 updated_horses += 1
                                 r_updated = True
+                                if len(debug_sample) < 3:
+                                    debug_sample.append(f"API({act}):{hid_to_name.get(hid, hid)}={val}")
                     if r_updated:
                         break
             except Exception:
                 pass
-                
+
         if r_updated:
             updated_races += 1
 
+    if debug_sample:
+        st.toast("取得詳細: " + " / ".join(debug_sample), icon="🔍")
     return updated_races, updated_horses
 
 @st.cache_resource
