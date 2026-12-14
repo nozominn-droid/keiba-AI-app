@@ -243,7 +243,7 @@ def fetch_netkeiba_weekend(past_df):
                         impost_f = float(td_v)
                         break
 
-                m_tr_id = re.search(r'id="tr_(\d+)"', tr_attr)
+                m_tr_id = re.search(r'id="tr_(\d+)"', tr_full_attr)
                 row_key = m_tr_id.group(1).zfill(2) if m_tr_id else (f"{raw_uma:02d}" if raw_uma > 0 else f"{idx_row:02d}")
                 pred_odds = odds_by_idx.get(row_key, np.nan)
                 if np.isnan(pred_odds):
