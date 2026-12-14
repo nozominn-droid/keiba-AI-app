@@ -203,7 +203,14 @@ def fetch_netkeiba_weekend(past_df):
             m_time = re.search(r"(\d{2}):(\d{2})発走", d1_txt)
             post_t = f"{m_time.group(1)}{m_time.group(2)}" if m_time else "1500"
 
-            trs = re.findall(r'<tr[^>]*class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S)
+            odds_by_idx = {}
+            for m_o in re.finditer(r'id="odds-1_(\d+)"[^>]*>(.*?)</span>', s_html, flags=re.S):
+                idx_s = m_o.group(1).zfill(2)
+                o_txt = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m_o.group(2)))
+                if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
+                    odds_by_idx[idx_s] = float(o_txt)
+
+            trs = list(re.finditer(r'<tr([^>]*)class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S))
             head_cnt = len(trs)
             if head_cnt == 0:
                 continue
@@ -211,7 +218,8 @@ def fetch_netkeiba_weekend(past_df):
             seen_place_race.add(pr_key)
             jra_rid = f"{ymd}{nk_rid[4:12]}"
 
-            for idx_row, tr in enumerate(trs, 1):
+            for idx_row, m_tr in enumerate(trs, 1):
+                tr_attr, tr = m_tr.group(1), m_tr.group(2)
                 m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
                 if not m_h:
                     continue
@@ -235,18 +243,15 @@ def fetch_netkeiba_weekend(past_df):
                         impost_f = float(td_v)
                         break
 
-                pred_odds = np.nan
-                m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
-                if m_odds:
-                    o_txt = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m_odds.group(1)))
-                    if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
-                        pred_odds = float(o_txt)
+                m_tr_id = re.search(r'id="tr_(\d+)"', tr_attr)
+                row_key = m_tr_id.group(1).zfill(2) if m_tr_id else (f"{raw_uma:02d}" if raw_uma > 0 else f"{idx_row:02d}")
+                pred_odds = odds_by_idx.get(row_key, np.nan)
                 if np.isnan(pred_odds):
-                    for td_v in tds[7:12]:
-                        m_num = re.search(r"(\d+\.\d+)", td_v)
+                    m_cell = re.search(r'<td[^>]*class="[^"]*(?:Odds|Popular)[^"]*"[^>]*>(.*?)</td>', tr, flags=re.S)
+                    if m_cell:
+                        m_num = re.search(r"(\d+\.\d+)", re.sub(r"<[^>]+>", "", m_cell.group(1)))
                         if m_num and 1.0 <= float(m_num.group(1)) <= 999.9:
                             pred_odds = float(m_num.group(1))
-                            break
 
                 all_rows.append({
                     "race_id": jra_rid,
