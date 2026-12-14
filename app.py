@@ -559,8 +559,8 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                 if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
                     odds_by_idx[idx_s] = float(o_txt)
 
-            for row_i, m_tr in enumerate(re.finditer(r'<tr([^>]*)class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S), 1):
-                tr_attr, tr = m_tr.group(1), m_tr.group(2)
+            for row_i, m_tr in enumerate(re.finditer(r'<tr([^>]*class="HorseList[^"]*"[^>]*)>(.*?)</tr>', s_html, flags=re.S), 1):
+                tr_full_attr, tr = m_tr.group(1), m_tr.group(2)
                 m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
                 if not m_h:
                     continue
@@ -578,6 +578,23 @@ def fetch_day_live_odds_safe(day_df: pd.DataFrame, shared_store: dict, full_df: 
                         shared_store["draw_dict"][f"{rid}_{hid}"] = {"umaban": umaban_i}
                         num_to_hid[(rid, umaban_i)] = hid
                         r_updated = True
+
+                # <tr class="HorseList" id="tr_06"> のように class の後ろにある id も確実に取得
+                m_tr_id = re.search(r'id="tr_(\d+)"', tr_full_attr)
+                row_key = m_tr_id.group(1).zfill(2) if m_tr_id else (f"{umaban_i:02d}" if umaban_i else f"{row_i:02d}")
+                pred_val = odds_by_idx.get(row_key)
+
+                if pred_val is None:
+                    m_cell = re.search(r'<td[^>]*class="[^"]*(?:Odds|Popular)[^"]*"[^>]*>(.*?)</td>', tr, flags=re.S)
+                    if m_cell:
+                        m_num = re.search(r"(\d+\.\d+)", re.sub(r"<[^>]+>", "", m_cell.group(1)))
+                        if m_num and 1.0 <= float(m_num.group(1)) <= 999.9:
+                            pred_val = float(m_num.group(1))
+
+                if pred_val is not None:
+                    shared_store["odds_dict"][f"{rid}_{hid}"] = pred_val
+                    updated_horses += 1
+                    r_updated = True
 
                 # trのid属性（tr_01等）または馬番、なければ出現順連番で行を特定
                 m_tr_id = re.search(r'id="tr_(\d+)"', tr_attr)
