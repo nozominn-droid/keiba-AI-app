@@ -235,12 +235,18 @@ def fetch_netkeiba_weekend(past_df):
                         impost_f = float(td_v)
                         break
 
-                m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
                 pred_odds = np.nan
+                m_odds = re.search(r'id="odds-[^"]*"[^>]*>(.*?)</span>', tr, flags=re.S)
                 if m_odds:
-                    o_txt = re.sub(r"<[^>]+>", "", m_odds.group(1)).strip()
-                    if re.match(r"^\d+\.\d+$", o_txt):
+                    o_txt = re.sub(r"[^\d.]", "", re.sub(r"<[^>]+>", "", m_odds.group(1)))
+                    if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
                         pred_odds = float(o_txt)
+                if np.isnan(pred_odds):
+                    for td_v in tds[7:12]:
+                        m_num = re.search(r"(\d+\.\d+)", td_v)
+                        if m_num and 1.0 <= float(m_num.group(1)) <= 999.9:
+                            pred_odds = float(m_num.group(1))
+                            break
 
                 all_rows.append({
                     "race_id": jra_rid,
