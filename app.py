@@ -677,7 +677,7 @@ def save_shared_store():
         }
         with open(SHARED_STATE_FILE, "w", encoding="utf-8") as f:
             json.dump(serializable, f, ensure_ascii=False)
-
+        _get_shared_store_cached.clear()
     except Exception:
         pass
 
