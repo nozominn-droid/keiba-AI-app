@@ -210,7 +210,7 @@ def fetch_netkeiba_weekend(past_df):
                 if re.match(r"^\d+\.\d+$", o_txt) and float(o_txt) >= 1.0:
                     odds_by_idx[idx_s] = float(o_txt)
 
-            trs = list(re.finditer(r'<tr([^>]*)class="HorseList[^"]*"[^>]*>(.*?)</tr>', s_html, flags=re.S))
+            trs = list(re.finditer(r'<tr([^>]*class="HorseList[^"]*"[^>]*)>(.*?)</tr>', s_html, flags=re.S))
             head_cnt = len(trs)
             if head_cnt == 0:
                 continue
@@ -219,7 +219,7 @@ def fetch_netkeiba_weekend(past_df):
             jra_rid = f"{ymd}{nk_rid[4:12]}"
 
             for idx_row, m_tr in enumerate(trs, 1):
-                tr_attr, tr = m_tr.group(1), m_tr.group(2)
+                tr_full_attr, tr = m_tr.group(1), m_tr.group(2)
                 m_h = re.search(r'class="HorseName"[^>]*>.*?<a[^>]*>(.*?)</a>', tr, flags=re.S)
                 if not m_h:
                     continue
