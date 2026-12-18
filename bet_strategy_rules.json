@@ -1,0 +1,50 @@
+{
+  "AI1位=1人気 | 勝率30%未満": {
+    "best_bet": "三連複_AI1-4BOX(4点)",
+    "samples_all": 3763,
+    "hit_rate_all": 15.0,
+    "roi_all": 114.6,
+    "samples_recent": 158,
+    "roi_recent": 123.2
+  },
+  "AI1位=1人気 | 勝率30-45%": {
+    "best_bet": "三連単_1-2折返(12→12→3-5)(6点)",
+    "samples_all": 918,
+    "hit_rate_all": 14.5,
+    "roi_all": 211.4,
+    "samples_recent": 56,
+    "roi_recent": 333.8
+  },
+  "AI1位=1人気 | 勝率45%以上": {
+    "best_bet": "三連単_1-2折返(12→12→3-5)(6点)",
+    "samples_all": 165,
+    "hit_rate_all": 25.5,
+    "roi_all": 171.7,
+    "samples_recent": 13,
+    "roi_recent": 100.0
+  },
+  "AI1位=2-3人気 | 勝率30%未満": {
+    "best_bet": "三連単_1着固定(1→23→2-5)(6点)",
+    "samples_all": 3044,
+    "hit_rate_all": 5.4,
+    "roi_all": 137.9,
+    "samples_recent": 127,
+    "roi_recent": 67.4
+  },
+  "AI1位=2-3人気 | 勝率30-45%": {
+    "best_bet": "三連複_AI1-4BOX(4点)",
+    "samples_all": 328,
+    "hit_rate_all": 40.9,
+    "roi_all": 149.2,
+    "samples_recent": 21,
+    "roi_recent": 162.0
+  },
+  "AI1位=4人気以下 | 勝率30%未満": {
+    "best_bet": "三連単_1着固定(1→23→2-5)(6点)",
+    "samples_all": 1702,
+    "hit_rate_all": 2.9,
+    "roi_all": 184.6,
+    "samples_recent": 83,
+    "roi_recent": 133.7
+  }
+}
