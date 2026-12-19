@@ -2055,6 +2055,48 @@ else:
                     unsafe_allow_html=True
                 )
 
+            with st.expander("🤖 Gemini AI にWIN5の買い目・点数追加を相談する", expanded=False):
+                if not api_key:
+                    st.warning("SecretsにGEMINI_API_KEYを設定すると利用できます。")
+                else:
+                    w5_q = st.text_input(
+                        "WIN5の質問を入力",
+                        value="点数を少し増やすなら、どのレースのどの馬を足すべきですか？",
+                        key=f"w5_q_{selected_ymd}"
+                    )
+                    if st.button("WIN5をAI分析する", key=f"w5_ai_btn_{selected_ymd}", use_container_width=True) and w5_q:
+                        with st.spinner("WIN5全5レースをまとめて分析中..."):
+                            try:
+                                client = genai.Client(api_key=api_key)
+                                summary_blocks = []
+                                for ent in w5_entries:
+                                    idx_w, r0 = ent["idx"], ent["r0"]
+                                    rid_w = r0["race_id"]
+                                    g_w = win5_df[win5_df["race_id"] == rid_w].sort_values("AI勝率", ascending=False).head(5)
+                                    picked_ids = set(ent["picks"]["horse_id"].astype(str))
+                                    lines_w = []
+                                    for _, hw in g_w.iterrows():
+                                        mark = "【現採用】" if str(hw["horse_id"]) in picked_ids else "【追加候補】"
+                                        gold_s = "🎯買い " if str(hw.get("黄金ゾーン", "")) == "🎯買い" else ""
+                                        dg_s = "⚠️危険人気 " if str(hw.get("危険人気", "")) == "⚠️危険人気" else ""
+                                        lines_w.append(
+                                            f"  {mark} {int(hw['horse_num']):02d}番 {clean_text_jp(hw['horse_name'])} "
+                                            f"(勝率{hw['AI勝率']:.1f}% / 複勝{hw['AI複勝率']:.0f}% / オッズ{hw['オッズ']:.1f}倍 / EV{hw['期待値']:.2f}) {gold_s}{dg_s}"
+                                        )
+                                    summary_blocks.append(
+                                        f"#{idx_w} {r0['place_name']}{r0['race_num']}R {r0['short_race_name']} (現在{len(picked_ids)}点)\n" + "\n".join(lines_w)
+                                    )
+                                w5_prompt = (
+                                    f"あなたは競馬データアナリストです。以下のWIN5対象5レース（現在の推奨合計: {total_tickets}点）のデータを見て、質問に簡潔・具体的に答えてください。\n"
+                                    f"※点数を増やす提案をする場合は「どのレースの何番（馬名）を足すと、合計何点になるか」と期待値(EV)・危険人気の観点からの理由を必ず明記してください。\n\n"
+                                    + "\n\n".join(summary_blocks)
+                                    + f"\n\n質問: {w5_q}"
+                                )
+                                res_w5 = generate_gemini_with_fallback(client, [w5_prompt])
+                                st.markdown(res_w5.text)
+                            except Exception as e:
+                                st.error(f"WIN5 AI分析エラー: {e}")
+
             st.caption("※発走時刻順（各レースの勝率上位候補）")
             for idx_w, (rid, grp) in enumerate(win5_df.groupby("race_id", sort=False), 1):
                 r0 = grp.iloc[0]
