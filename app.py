@@ -1027,13 +1027,22 @@ def load_bet_strategy_rules():
             pass
     return {}
 
+def load_bet_strategy_rules():
+    if os.path.exists("bet_strategy_rules.json"):
+        try:
+            with open("bet_strategy_rules.json", "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
 def generate_recommended_bets(race_df, min_win_pct, min_ev):
-    df_w = race_df.sort_values("AI??", ascending=False).reset_index(drop=True)
-    df_p = race_df.sort_values("AI???", ascending=False).reset_index(drop=True)
+    df_w = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
+    df_p = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
 
     filtered = race_df[
-        (race_df["AI??"] >= min_win_pct) & (race_df["???"] >= min_ev) & (race_df["???"] <= 60.0)
-    ].sort_values("???", ascending=False)
+        (race_df["AI勝率"] >= min_win_pct) & (race_df["期待値"] >= min_ev) & (race_df["オッズ"] <= 60.0)
+    ].sort_values("期待値", ascending=False)
 
     def fmt_num(row):
         return f"{int(row['horse_num']):02d}"
@@ -1042,7 +1051,7 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev):
         win_picks = filtered.head(2)
         win_str = "/".join([fmt_num(r) for _, r in win_picks.iterrows()])
     else:
-        win_str = "????"
+        win_str = "該当なし"
 
     axis = df_p.iloc[0]
     opp_candidates = []
@@ -1054,26 +1063,25 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev):
             opp_candidates.append(r)
     opps_umaren = opp_candidates[:3]
     opp_str = "/".join([fmt_num(r) for r in opps_umaren])
-    umaren_str = f"? {fmt_num(axis)} ?? {opp_str}"
+    umaren_str = f"軸 {fmt_num(axis)} 相手 {opp_str}"
 
-    # --- ???????????????????? ---
     top1 = df_w.iloc[0]
-    p1 = int(top1.get("?????", 99))
-    w1 = float(top1.get("AI??", 0.0))
+    p1 = int(top1.get("オッズ人気", 99))
+    w1 = float(top1.get("AI勝率", 0.0))
 
     if p1 == 1:
-        pop_grp = "AI1?=1??"
+        pop_grp = "AI1位=1人気"
     elif p1 in (2, 3):
-        pop_grp = "AI1?=2-3??"
+        pop_grp = "AI1位=2-3人気"
     else:
-        pop_grp = "AI1?=4????"
+        pop_grp = "AI1位=4人気以下"
 
     if w1 < 30.0:
-        wr_grp = "??30%??"
+        wr_grp = "勝率30%未満"
     elif w1 < 45.0:
-        wr_grp = "??30-45%"
+        wr_grp = "勝率30-45%"
     else:
-        wr_grp = "??45%??"
+        wr_grp = "勝率45%以上"
 
     cond_key = f"{pop_grp} | {wr_grp}"
     rules = load_bet_strategy_rules()
@@ -1084,8 +1092,8 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev):
         a_nums.append("--")
     a1, a2, a3, a4, a5, a6 = a_nums[:6]
 
-    best_bet_name = "??? AI1??2-5(6?)"
-    best_bet_detail = f"? {a1} ? ?? {a2}/{a3}/{a4}/{a5}"
+    best_bet_name = "三連複 AI1軸→2-5(6点)"
+    best_bet_detail = f"軸 {a1} － 相手 {a2}/{a3}/{a4}/{a5}"
     best_stat_note = ""
 
     if rule:
@@ -1093,30 +1101,30 @@ def generate_recommended_bets(race_df, min_win_pct, min_ev):
         best_bet_name = bn
         roi_a = rule.get("roi_all", 0.0)
         roi_r = rule.get("roi_recent", 0.0)
-        best_stat_note = f"???{roi_a:.1f}% / ??6M {roi_r:.1f}%"
+        best_stat_note = f"全期間{roi_a:.1f}% / 直近6M {roi_r:.1f}%"
 
-        if "???_1-2??" in bn:
-            best_bet_detail = f"1?2?:{a1}/{a2} ? 3?:{a3}/{a4}/{a5} (6?)"
-        elif "???_1???" in bn:
-            best_bet_detail = f"1?:{a1} ? 2?:{a2}/{a3} ? 3?:{a2}/{a3}/{a4}/{a5} (6?)"
-        elif "???_AI1-4BOX" in bn:
-            best_bet_detail = f"BOX: {a1}/{a2}/{a3}/{a4} (4?)"
-        elif "???_AI1??2-5" in bn:
-            best_bet_detail = f"?:{a1} ? ??:{a2}/{a3}/{a4}/{a5} (6?)"
-        elif "???_F" in bn:
-            best_bet_detail = f"1?:{a1} / 2?:{a2},{a3} / 3?:{a2},{a3},{a4},{a5},{a6} (7?)"
-        elif "??_AI1?2-4" in bn:
-            best_bet_detail = f"?:{a1} ? ??:{a2}/{a3}/{a4} (3?)"
-        elif "???" in bn:
-            best_bet_detail = f"?:{a1} ? ??:{a2}/{a3} (2?)"
+        if "三連単_1-2折返" in bn:
+            best_bet_detail = f"1・2着:{a1}/{a2} ⇔ 3着:{a3}/{a4}/{a5} (6点)"
+        elif "三連単_1着固定" in bn:
+            best_bet_detail = f"1着:{a1} → 2着:{a2}/{a3} → 3着:{a2}/{a3}/{a4}/{a5} (6点)"
+        elif "三連複_AI1-4BOX" in bn:
+            best_bet_detail = f"BOX: {a1}/{a2}/{a3}/{a4} (4点)"
+        elif "三連複_AI1軸→2-5" in bn:
+            best_bet_detail = f"軸:{a1} － 相手:{a2}/{a3}/{a4}/{a5} (6点)"
+        elif "三連複_F" in bn:
+            best_bet_detail = f"1列:{a1} / 2列:{a2},{a3} / 3列:{a2},{a3},{a4},{a5},{a6} (7点)"
+        elif "馬連_AI1→2-4" in bn:
+            best_bet_detail = f"軸:{a1} － 相手:{a2}/{a3}/{a4} (3点)"
+        elif "ワイド" in bn:
+            best_bet_detail = f"軸:{a1} － 相手:{a2}/{a3} (2点)"
 
     bm_ids = set(filtered.head(2)["horse_id"].astype(str))
     if str(top1["horse_id"]) in bm_ids:
-        bm_note = "??????=AI1?????1???/???????"
+        bm_note = "🔥買い目印=AI1位（三連単1着固定/単勝が最有力）"
     elif len(bm_ids) > 0:
-        bm_note = "??????=AI2???????1-4BOX/?????????"
+        bm_note = "🎯買い目印=AI2位以下（三連複1-4BOX/三連単折返が有力）"
     else:
-        bm_note = "???????????? or ?????"
+        bm_note = "⚠️買い目印なし（見送り or 少額推奨）"
 
     strategy_info = {
         "cond_key": cond_key,
@@ -1560,25 +1568,25 @@ elif st.session_state["selected_race_id"] is not None:
     )
 
     if is_pre:
-        st.caption("? ????????? AI??????????????")
+        st.caption("⏳ 枠順確定後に「💡 AI推奨買い目」が表示されます。")
     else:
-        with st.expander(f"?? AI??????{strat['best_bet_name']} ? ?/?: {win_bet_str}?", expanded=False):
-            bias_badge_html = f' <span class="badge-bias">{cur_bias.split("?")[0]}</span>' if cur_bias != "??????????" else ""
-            stat_html = f'<div style="font-size:0.72rem;color:#374151;margin-top:2px;">??: {strat["best_stat_note"]}</div>' if strat["best_stat_note"] else ""
+        with st.expander(f"💡 AI推奨買い目（{strat['best_bet_name']} ｜ 単/複: {win_bet_str}）", expanded=False):
+            bias_badge_html = f' <span class="badge-bias">{cur_bias.split("（")[0]}</span>' if cur_bias != "フラット（補正なし）" else ""
+            stat_html = f'<div style="font-size:0.72rem;color:#374151;margin-top:2px;">実績: {strat["best_stat_note"]}</div>' if strat["best_stat_note"] else ""
             bet_box_html = (
                 f'<div class="bet-box" style="margin-bottom:2px;">'
-                f'<div class="bet-box-title">?? AI??????{strat["cond_key"]}?{bias_badge_html}</div>'
+                f'<div class="bet-box-title">💡 AI推奨買い目（{strat["cond_key"]}）{bias_badge_html}</div>'
                 f'<div class="bet-group" style="background:#dbeafe;padding:5px 7px;border-radius:6px;margin-bottom:6px;">'
-                f'<span class="bet-tag" style="background:#dc2626 !important;">?? ????????</span>'
+                f'<span class="bet-tag" style="background:#dc2626 !important;">📊 データ最適買い目</span>'
                 f'<div class="bet-line" style="font-size:0.86rem;margin-top:2px;"><b>{strat["best_bet_name"]}</b></div>'
                 f'<div class="bet-line">{strat["best_bet_detail"]}</div>'
                 f'{stat_html}'
                 f'<div style="font-size:0.73rem;color:#1e3a8a;margin-top:3px;font-weight:bold;">{strat["bm_note"]}</div>'
                 f'</div>'
-                f'<div class="bet-group"><span class="bet-tag">?/?(??2?)</span><div class="bet-line">{win_bet_str}</div></div>'
-                f'<div class="bet-group"><span class="bet-tag">?????</span><div class="bet-line">{umaren_bet_str}</div></div>'
-                f'<div class="bet-group"><span class="bet-tag">3??????????</span>'
-                f'<div class="bet-line">1??:{c1_str}</div><div class="bet-line">2??:{c2_str}</div><div class="bet-line">3??:{c3_str}</div></div>'
+                f'<div class="bet-group"><span class="bet-tag">単/複(最大2頭)</span><div class="bet-line">{win_bet_str}</div></div>'
+                f'<div class="bet-group"><span class="bet-tag">推奨ワイド</span><div class="bet-line">{umaren_bet_str}</div></div>'
+                f'<div class="bet-group"><span class="bet-tag">3連複フォーメーション</span>'
+                f'<div class="bet-line">1列目:{c1_str}</div><div class="bet-line">2列目:{c2_str}</div><div class="bet-line">3列目:{c3_str}</div></div>'
                 f'</div>'
             )
             st.markdown(bet_box_html, unsafe_allow_html=True)
