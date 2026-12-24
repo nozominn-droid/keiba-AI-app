@@ -61,10 +61,17 @@ def update_upcoming_odds(target_ymd=None, max_requests=25):
         sub_rids = sub_rids[:max_requests]
 
     # (race_id, horse_num) -> horse_id の対応表を作成
+    # ※枠順確定前 (is_pre_draw == 1) の仮馬番ではオッズがズレるため除外する
     num_to_hid = {}
+    pre_draw_rids = set()
+    has_pre_draw_col = "is_pre_draw" in sub_df.columns
     for r in sub_df.itertuples():
         try:
-            num_to_hid[(str(r.race_id), int(r.horse_num))] = str(r.horse_id).strip()
+            rid_str = str(r.race_id)
+            if has_pre_draw_col and float(getattr(r, "is_pre_draw", 0) or 0) == 1.0:
+                pre_draw_rids.add(rid_str)
+                continue
+            num_to_hid[(rid_str, int(r.horse_num))] = str(r.horse_id).strip()
         except Exception:
             pass
 
@@ -87,6 +94,9 @@ def update_upcoming_odds(target_ymd=None, max_requests=25):
     updated_horses = 0
 
     for idx, rid in enumerate(sub_rids, 1):
+        if str(rid) in pre_draw_rids:
+            print(f"  ⏭️ [{idx}/{len(sub_rids)}] {rid}: 枠順確定前のためスキップ（オッズズレ防止）")
+            continue
         nk_id = to_nk_id(rid)
         res = fetch_live_win_odds(nk_id)
         if res is None:

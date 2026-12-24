@@ -1259,12 +1259,48 @@ if st.session_state["selected_race_id"] is None and st.session_state["page_mode"
                     "tot_roi": tot_r / max(tot_b, 1) * 100,
                 }
 
+            # weekend_features.csv 等から race_id -> 芝/ダート を補完
+            _surf_map = {}
+            if "surface" in rev_all.columns:
+                for _r in rev_all[["race_id", "surface"]].drop_duplicates("race_id").itertuples():
+                    _sv = str(_r.surface or "")
+                    _surf_map[str(_r.race_id)] = "芝" if "芝" in _sv else ("ダート" if "ダ" in _sv else "その他")
+            def _fill_surf_from_csv(path):
+                if not os.path.exists(path):
+                    return
+                try:
+                    _tmp = pd.read_csv(path, usecols=lambda c: c in ["race_id", "is_turf", "track_code"], dtype={"race_id": str})
+                    for _r in _tmp.drop_duplicates("race_id").itertuples():
+                        _rid_s = str(_r.race_id)
+                        if _rid_s in _surf_map and _surf_map[_rid_s] in ("芝", "ダート"):
+                            continue
+                        if hasattr(_r, "is_turf") and pd.notna(_r.is_turf):
+                            _surf_map[_rid_s] = "芝" if int(float(_r.is_turf)) == 1 else "ダート"
+                        elif hasattr(_r, "track_code") and pd.notna(_r.track_code):
+                            _tc = int(float(_r.track_code))
+                            if 10 <= _tc <= 19:
+                                _surf_map[_rid_s] = "芝"
+                            elif 20 <= _tc <= 29:
+                                _surf_map[_rid_s] = "ダート"
+                except Exception:
+                    pass
+            _fill_surf_from_csv("weekend_features.csv")
+            _fill_surf_from_csv("raw_data.csv")
+            rev_all["surface_jp"] = rev_all["race_id"].astype(str).map(_surf_map).fillna("その他")
+
             ymds = sorted(rev_all["ymd"].unique())
-            period = st.radio("集計範囲", ["全期間", "直近2開催日"], horizontal=True, label_visibility="collapsed")
+            _rc1, _rc2 = st.columns([1, 1])
+            with _rc1:
+                period = st.radio("集計範囲", ["全期間", "直近2開催日"], horizontal=True, label_visibility="collapsed")
+            with _rc2:
+                surf_filter = st.radio("馬場区分", ["すべて", "芝", "ダート"], horizontal=True, label_visibility="collapsed", key="rev_surf_filter")
+
             rev_df = rev_all[rev_all["ymd"].isin(ymds[-2:])].copy() if (period == "直近2開催日" and len(ymds) >= 2) else rev_all.copy()
+            if surf_filter in ("芝", "ダート"):
+                rev_df = rev_df[rev_df["surface_jp"] == surf_filter].copy()
 
             total_races = rev_df["race_id"].nunique()
-            st.caption(f"集計対象: **{total_races} レース**（確定着順・払戻ベース）")
+            st.caption(f"集計対象: **{total_races} レース**（馬場: **{surf_filter}** / 確定着順・払戻ベース）")
 
             elements = [
                 ("🤖 総合値(AI1位)", "rk_total"),
@@ -1591,7 +1627,7 @@ elif st.session_state["selected_race_id"] is not None:
             )
             st.markdown(bet_box_html, unsafe_allow_html=True)
 
-    sort_options = ["AI勝率順", "複勝軸順", "期待値順"]
+    sort_options = ["AI勝率順", "連系用(30:70)", "複勝軸順", "期待値順"]
     sort_mode = st.radio(
         "並び順",
         sort_options,
@@ -1601,6 +1637,10 @@ elif st.session_state["selected_race_id"] is not None:
     )
     if sort_mode == "AI勝率順":
         race_df = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
+    elif sort_mode == "連系用(30:70)":
+        race_df = race_df.copy()
+        race_df["_combo_3070"] = 0.3 * race_df["AI勝率"].fillna(0) + 0.7 * race_df["AI複勝率"].fillna(0)
+        race_df = race_df.sort_values(["_combo_3070", "AI複勝率", "AI勝率"], ascending=[False, False, False]).reset_index(drop=True)
     elif sort_mode == "複勝軸順":
         race_df = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
     else:
@@ -1802,28 +1842,9 @@ else:
     total_entered = entered_odds_cnt + entered_draw_cnt
     r_c1, r_c2 = st.columns([2.2, 1.0])
     with r_c1:
-        if st.button(f"🔄 他端末と同期（オッズ:{entered_odds_cnt} / 枠順:{entered_draw_cnt}）", use_container_width=True):
-            st.rerun()
+        pass  # [削除済み] 他端末と同期ボタン
     with r_c2:
-        if st.button("🗑️ データ消去", disabled=(total_entered == 0), use_container_width=True):
-            st.session_state["confirm_clear_odds"] = True
-            st.rerun()
-
-    if st.session_state.get("confirm_clear_odds", False):
-        st.warning(f"⚠️ 現在登録されている共有データ（オッズ {entered_odds_cnt}頭分 / 画像枠順 {entered_draw_cnt}頭分）をすべて消去して初期状態に戻しますか？")
-        conf_c1, conf_c2 = st.columns(2)
-        with conf_c1:
-            if st.button("✅ はい、すべて消去する", type="primary", use_container_width=True):
-                shared_store["odds_dict"].clear()
-                shared_store["draw_dict"].clear()
-                save_shared_store()
-                st.session_state["confirm_clear_odds"] = False
-                st.rerun()
-        with conf_c2:
-            if st.button("キャンセル", use_container_width=True):
-                st.session_state["confirm_clear_odds"] = False
-                st.rerun()
-
+        pass  # [削除済み] データ消去ボタン
     api_key = get_api_key()
     total_day_races = day_df["race_id"].nunique()
 
