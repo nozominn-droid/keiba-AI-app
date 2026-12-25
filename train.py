@@ -566,6 +566,8 @@ if __name__ == "__main__":
         "rel_hybrid_oneturn", "rel_hybrid_straight_type"
     ]
     feature_cols_v50 = [c for c in feature_cols_v50 if "pace" not in c.lower()]  # pace_filtered_v5
+    _drop_blood = {"sire_id", "bms_id", "sire_cond_rate", "sire_dist_rate", "rel_sire_cond"}
+    feature_cols_v50 = [c for c in feature_cols_v50 if c not in _drop_blood]  # blood_dropped_v1
 
     # 3階層優先度（feature_weights）:
     # 【第1階層】同時期基準時計レベル & スピード指数 (weight = 2.0)
@@ -611,6 +613,24 @@ if __name__ == "__main__":
     is_new_kyoto = (df_feat["place_effective"] == "08_new")
     time_w = np.where(is_new_kyoto, 1.4, np.where(df_feat["year"] >= 2025, 1.25, 1.0))
     df_feat["sample_weight"] = time_w * norm_ev_w
+
+    # --- アプローチB: 父適性0.3倍 / 騎手勝率0.7倍 ペナルティ上書き ---
+    _sire_pen_cols = {"sire_cond_rate", "rel_sire_cond"}
+    _jockey_pen_cols = {"rel_jockey_wr", "jockey_win_rate"}
+    if "feature_weights" in locals() and isinstance(feature_weights, list):
+        _cols_ref = feature_cols if "feature_cols" in locals() else feat_cols
+        feature_weights = [
+            0.3 if c in _sire_pen_cols else (0.7 if c in _jockey_pen_cols else w)
+            for c, w in zip(_cols_ref, feature_weights)
+        ]
+    elif "feat_weights" in locals() and isinstance(feat_weights, list):
+        _cols_ref = feature_cols if "feature_cols" in locals() else (feat_cols if "feat_cols" in locals() else [])
+        if _cols_ref and len(_cols_ref) == len(feat_weights):
+            feat_weights = [
+                w * 0.3 if c in _sire_pen_cols else (w * 0.7 if c in _jockey_pen_cols else w)
+                for c, w in zip(_cols_ref, feat_weights)
+            ]
+    # -------------------------------------------------------------
 
     lgb_params = {
         "objective": "binary",
