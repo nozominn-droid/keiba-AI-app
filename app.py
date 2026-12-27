@@ -11,7 +11,7 @@ from PIL import Image
 from google import genai
 
 
-JP_FACTOR_LABELS = {'rel_hybrid_oneturn': 'ターン数適性(周回/ワンターン)', 'rel_hybrid_straight_type': '直線タイプ適性', 'rel_hybrid_cond': '馬場適性', 'rel_hybrid_dist': '距離適性', 'rel_hybrid_place': 'コース適性', 'rel_jockey_wr': '騎手勝率優位', 'rel_avg3_speed': '近3走平均指数', 'rel_max3_speed': '近3走最高指数', 'rel_peak5_speed': '近5走ピーク指数', 'rel_surf_speed': '芝ダ適性指数', 'rel_clean_spd': '安定スピード指数', 'rel_adj_td': '補正タイム差優位', 'rel_best_adj_td': 'ベスト補正タイム差', 'rel_content_td': '内容評価タイム差', 'rel_min3_content_td': '近3走最高内容差', 'rel_avg3_period_lvl': '近3走レースレベル', 'rel_max3_period_lvl': '近3走最高レベル', 'rel_true_lvl': '実質レースレベル', 'rel_impost': '斤量有利', 'rel_sire_cond': '父馬場適性', 'horse_hybrid_oneturn': 'ターン数実績(周回/ワンターン)', 'horse_hybrid_straight_type': '直線適性実績', 'horse_hybrid_cond': '馬場実績', 'horse_hybrid_dist': '距離実績', 'horse_hybrid_place': 'コース実績', 'horse_kire_score': '切れ味指数', 'horse_turn_speed': 'コーナー適性', 'horse_slope_speed': '坂適性', 'pace_fit_slow_kire': 'スロー瞬発力適性', 'pace_fit_slow_front': 'スロー先行力', 'senchoku_outer_score': '千直外枠適性', 'jockey_upgrade_diff': '騎手強化', 'class_proven_gap': '現級実績余裕', 'unlucky_gap': '前走不利見直し', 'avg3_unlucky': '近走不利見直し', 'pace_disadv_score': '前走展開不利', 'prev1_pace_disadv': '前走展開不利', 'dist_cut_plus': '距離短縮プラス', 'dist_ext_minus': '距離延長リスク', 'heavy_impost_jump': '斤量増リスク', 'dirt_inner_sand_risk': 'ダート内枠砂被りリスク', 'recent3_big_loss_cnt': '近3走大敗歴', 'layoff_spell': '休み明け', 'surface_change': '芝ダ替わり'}
+JP_FACTOR_LABELS = {'rel_hybrid_oneturn': 'ターン数適性(周回/ワンターン)', 'rel_hybrid_straight_type': '直線タイプ適性', 'rel_hybrid_cond': '馬場適性', 'rel_hybrid_dist': '距離適性', 'rel_hybrid_place': 'コース適性', 'rel_jockey_wr': '騎手勝率優位', 'rel_avg3_speed': '近3走平均指数', 'rel_max3_speed': '近3走最高指数', 'rel_peak5_speed': '近5走ピーク指数', 'rel_surf_speed': '芝ダ適性指数', 'rel_clean_spd': '安定スピード指数', 'rel_adj_td': '補正タイム差優位', 'rel_best_adj_td': 'ベスト補正タイム差', 'rel_content_td': '内容評価タイム差', 'rel_min3_content_td': '近3走最高内容差', 'min3_time_diff': '近3走最小着差', 'rel_avg3_period_lvl': '近3走レースレベル', 'rel_max3_period_lvl': '近3走最高レベル', 'rel_true_lvl': '実質レースレベル', 'rel_impost': '斤量有利', 'rel_sire_cond': '父馬場適性', 'horse_hybrid_oneturn': 'ターン数実績(周回/ワンターン)', 'horse_hybrid_straight_type': '直線適性実績', 'horse_hybrid_cond': '馬場実績', 'horse_hybrid_dist': '距離実績', 'horse_hybrid_place': 'コース実績', 'horse_kire_score': '切れ味指数', 'horse_turn_speed': 'コーナー適性', 'horse_slope_speed': '坂適性', 'pace_fit_slow_kire': 'スロー瞬発力適性', 'pace_fit_slow_front': 'スロー先行力', 'senchoku_outer_score': '千直外枠適性', 'jockey_upgrade_diff': '騎手強化', 'class_proven_gap': '現級実績余裕', 'unlucky_gap': '前走不利見直し', 'avg3_unlucky': '近走不利見直し', 'pace_disadv_score': '前走展開不利', 'prev1_pace_disadv': '前走展開不利', 'dist_cut_plus': '距離短縮プラス', 'dist_ext_minus': '距離延長リスク', 'heavy_impost_jump': '斤量増リスク', 'dirt_inner_sand_risk': 'ダート内枠砂被りリスク', 'recent3_big_loss_cnt': '近3走大敗歴', 'layoff_spell': '休み明け', 'surface_change': '芝ダ替わり'}
 def clean_text_jp(s):
     if isinstance(s, str):
         for _fk, _fv in JP_FACTOR_LABELS.items():
@@ -743,7 +743,7 @@ def apply_track_bias(d):
     d["adj_place"] = d["raw_place"] * np.sqrt(mult)
     return d
 
-def run_ai_prediction(df):
+def run_ai_prediction(df, place_weight=0.80):
     d = df.copy()
     for _col_s in ["horse_name", "race_name", "place_name"]:
         if _col_s in d.columns:
@@ -809,17 +809,22 @@ def run_ai_prediction(df):
         _p_blend = 0.5 * _p_iso + 0.5 * _p_platt
     else:
         _p_blend = _p_iso
-    if ranker_win is not None:
-        _rk_raw = pd.Series(ranker_win.predict(X), index=d.index)
-        _rk_exp = np.exp(_rk_raw - _rk_raw.groupby(d["race_id"]).transform("max"))
-        _p_blend_s = pd.Series(_p_blend, index=d.index)
-        _n_blend = _p_blend_s / _p_blend_s.groupby(d["race_id"]).transform("sum").replace(0, 1)
-        _n_rank = _rk_exp / _rk_exp.groupby(d["race_id"]).transform("sum").replace(0, 1)
-        raw_w = (0.40 * _n_blend + 0.60 * _n_rank).values
-    else:
-        raw_w = _p_blend
+    # === 3連系特化：ランキング用ブレンド設定 ===
+    # 0.80 -> 分類20 : 複勝80（実運用79Rトップ & 2,000R高安定）
+    # 1.00 -> 分類0  : 複勝100（2,000R全指標1位）
+    PLACE_WEIGHT = float(place_weight)
+    WIN_WEIGHT = 1.0 - PLACE_WEIGHT
+
+    _p_win_raw = pd.Series(raw_w_base, index=d.index)
+    _n_win = _p_win_raw / _p_win_raw.groupby(d["race_id"]).transform("sum").replace(0, 1)
+
+    _p_place_arr = model_place.predict_proba(X)[:, 1]
+    _p_place_raw = pd.Series(_p_place_arr, index=d.index)
+    _n_place = _p_place_raw / _p_place_raw.groupby(d["race_id"]).transform("sum").replace(0, 1)
+
+    raw_w = (WIN_WEIGHT * _n_win + PLACE_WEIGHT * _n_place).values
     d["raw_win"] = raw_w
-    d["raw_place"] = model_place.predict_proba(X)[:, 1]
+    d["raw_place"] = _p_place_arr
 
     d = apply_track_bias(d)
 
@@ -1163,7 +1168,23 @@ def render_html_table(headers, rows_data):
     ])
     return f'<table class="cmp-tbl"><thead><tr>{th_html}</tr></thead><tbody>{tr_html}</tbody></table>'
 
-df_pred = run_ai_prediction(df_raw)
+with st.sidebar:
+    st.markdown("### ⚙️ AIモデル比率設定")
+    preset_mode = st.radio(
+        "プリセット",
+        ["標準（分類20 : 複勝80）", "3連複特化（複勝100%）", "カスタム"],
+        index=0,
+        help="実運用79Rトップの『20:80』と、過去2,000R全指標1位の『複勝100%』をワンタップで切り替えられます。"
+    )
+    if preset_mode == "標準（分類20 : 複勝80）":
+        place_weight_val = 0.80
+    elif preset_mode == "3連複特化（複勝100%）":
+        place_weight_val = 1.00
+    else:
+        place_weight_val = st.slider("複勝モデルの比重", 0.0, 1.0, 0.80, 0.10)
+    st.caption(f"現在: **分類 {int(round((1-place_weight_val)*100))}% : 複勝 {int(round(place_weight_val*100))}%**")
+
+df_pred = run_ai_prediction(df_raw, place_weight=place_weight_val)
 sync_ver = int(shared_store.get("sync_version", 0))
 
 ymd_list = sorted(df_pred["ymd_label"].unique().tolist())
@@ -1627,7 +1648,7 @@ elif st.session_state["selected_race_id"] is not None:
             )
             st.markdown(bet_box_html, unsafe_allow_html=True)
 
-    sort_options = ["AI勝率順", "連系用(30:70)", "複勝軸順", "期待値順"]
+    sort_options = ["AI勝率順", "連系用(20:80)", "複勝軸順", "期待値順"]
     sort_mode = st.radio(
         "並び順",
         sort_options,
@@ -1637,10 +1658,10 @@ elif st.session_state["selected_race_id"] is not None:
     )
     if sort_mode == "AI勝率順":
         race_df = race_df.sort_values("AI勝率", ascending=False).reset_index(drop=True)
-    elif sort_mode == "連系用(30:70)":
+    elif sort_mode == "連系用(20:80)":
         race_df = race_df.copy()
-        race_df["_combo_3070"] = 0.3 * race_df["AI勝率"].fillna(0) + 0.7 * race_df["AI複勝率"].fillna(0)
-        race_df = race_df.sort_values(["_combo_3070", "AI複勝率", "AI勝率"], ascending=[False, False, False]).reset_index(drop=True)
+        race_df["_combo_2080"] = 0.2 * race_df["AI勝率"].fillna(0) + 0.8 * race_df["AI複勝率"].fillna(0)
+        race_df = race_df.sort_values(["_combo_2080", "AI複勝率", "AI勝率"], ascending=[False, False, False]).reset_index(drop=True)
     elif sort_mode == "複勝軸順":
         race_df = race_df.sort_values("AI複勝率", ascending=False).reset_index(drop=True)
     else:
